@@ -1,0 +1,392 @@
+use std::sync::Arc;
+
+use lolz_bot::context::AppContext;
+use lolz_bot::domain::event::EventPayload;
+use lolz_bot::domain::settings::{KEY_QUIET_HOURS, KEY_TRACK_PAGES};
+use lolz_bot::domain::subscription::WatchEvents;
+use lolz_bot::jobs::bumper::{bump_once, manual_bump, ManualBumpOutcome};
+use lolz_bot::jobs::notifier::notify_once;
+use lolz_bot::jobs::poller::poll_once;
+use lolz_bot::jobs::tracker::track_once;
+use lolz_bot::lolz::LolzClient;
+use lolz_bot::presentation::time::msk_minute_of_day;
+use lolz_bot::storage::{now_epoch, Database};
+use lolz_bot::telegram::TelegramClient;
+use mockito::Server;
+use secrecy::SecretString;
+use tempfile::TempDir;
+
+async fn open_db() -> (TempDir, Database) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = Database::connect(&dir.path().join("test.db"))
+        .await
+        .expect("connect");
+    (dir, db)
+}
+
+fn context(db: &Database, lolz_url: &str, tg_url: &str) -> AppContext {
+    AppContext {
+        db: db.clone(),
+        lolz: Arc::new(
+            LolzClient::new(SecretString::from("lolz-token".to_owned()), lolz_url)
+                .expect("lolz client"),
+        ),
+        tg: Arc::new(
+            TelegramClient::new(SecretString::from("TESTTOKEN".to_owned()), tg_url)
+                .expect("telegram client"),
+        ),
+        admin_id: 1,
+    }
+}
+
+fn thread_json(
+    thread_id: i64,
+    bump_ts: i64,
+    bump_can: bool,
+    next_available: Option<i64>,
+) -> String {
+    let next = next_available.map_or_else(|| "null".to_owned(), |value| value.to_string());
+    let error = if bump_can { "null" } else { "\"wait\"" };
+    format!(
+        r#"{{"thread_id":{thread_id},"node_id":1039,"title":"Thread {thread_id}","user_id":7,"username":"bob","view_url":"https://lolz.team/threads/{thread_id}/","sticky":false,"discussion_open":true,"discussion_state":"visible","last_bump_date":{bump_ts},"last_post_id":60,"last_post_date":{bump_ts},"reply_count":2,"view_count":10,"bump":{{"can":{bump_can},"available_count":0,"error":{error},"next_available_time":{next}}}}}"#,
+        bump_can = if bump_can { "true" } else { "false" }
+    )
+}
+
+#[tokio::test]
+async fn tracker_baselines_then_detects_bumps_and_dedups() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.set_setting_validated(KEY_TRACK_PAGES, "1", now)
+        .await
+        .expect("pages");
+    db.add_forum(1039, "Free", now).await.expect("forum");
+
+    let mut first = Server::new_async().await;
+    let mock1 = first
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("forum_id".into(), "1039".into()),
+            mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            mockito::Matcher::UrlEncoded("limit".into(), "20".into()),
+        ]))
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{},{}]}}"#,
+            thread_json(100, 1000, false, None),
+            thread_json(101, 1000, false, None)
+        ))
+        .create_async()
+        .await;
+    let ctx1 = context(&db, &first.url(), "http://127.0.0.1:9");
+    track_once(&ctx1).await.expect("baseline");
+    mock1.assert_async().await;
+    assert!(db.recent_bumps(1039, 10).await.expect("recent").is_empty());
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 0);
+    assert_eq!(
+        db.get_thread(100).await.expect("thread").expect("row").pos,
+        Some(1)
+    );
+
+    db.upsert_subscription(100, WatchEvents::ALL, 0, 1000, now)
+        .await
+        .expect("subscribe");
+
+    let mut second = Server::new_async().await;
+    let _mock2 = second
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{},{}]}}"#,
+            thread_json(100, 2000, false, None),
+            thread_json(101, 1000, false, None)
+        ))
+        .create_async()
+        .await;
+    let ctx2 = context(&db, &second.url(), "http://127.0.0.1:9");
+    track_once(&ctx2).await.expect("bump");
+    let track_error = db
+        .get_state(lolz_bot::storage::state::STATE_LAST_TRACK_ERROR)
+        .await
+        .expect("state");
+    assert!(track_error.is_none(), "tracker error: {track_error:?}");
+    let recent = db.recent_bumps(1039, 10).await.expect("recent");
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].thread_id, 100);
+    assert_eq!(recent[0].interval_sec, Some(1000));
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+    let due = db.due_outbox(now + 1, 10).await.expect("due");
+    assert_eq!(due[0].dedup_key, "bump:100:2000");
+
+    let ctx3 = context(&db, &second.url(), "http://127.0.0.1:9");
+    track_once(&ctx3).await.expect("same listing");
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+    assert_eq!(db.recent_bumps(1039, 10).await.expect("recent").len(), 1);
+
+    db.set_forum_alert_mode(1039, lolz_bot::domain::settings::AlertMode::All)
+        .await
+        .expect("alert");
+    let mut third = Server::new_async().await;
+    let _mock3 = third
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{},{}]}}"#,
+            thread_json(100, 2000, false, None),
+            thread_json(101, 1500, false, None)
+        ))
+        .create_async()
+        .await;
+    let ctx4 = context(&db, &third.url(), "http://127.0.0.1:9");
+    track_once(&ctx4).await.expect("forum alert");
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 2);
+}
+
+#[tokio::test]
+async fn poller_emits_bump_and_reply_events_once() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.upsert_subscription(200, WatchEvents::ALL, 55, 1000, now)
+        .await
+        .expect("subscribe");
+
+    let mut server = Server::new_async().await;
+    let _thread_mock = server
+        .mock("GET", "/threads/200")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(200, 2000, false, None)
+        ))
+        .create_async()
+        .await;
+    let _posts_mock = server
+        .mock("GET", "/posts")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("thread_id".into(), "200".into()),
+            mockito::Matcher::UrlEncoded("limit".into(), "20".into()),
+        ]))
+        .with_status(200)
+        .with_body(
+            r#"{"posts":[
+                {"post_id":60,"thread_id":200,"user_id":8,"username":"carol","post_date":1999,"message_plain_text":"new one","is_first_post":false},
+                {"post_id":56,"thread_id":200,"user_id":9,"username":"dave","post_date":1998,"message_plain_text":"[IMG] second","is_first_post":false},
+                {"post_id":55,"thread_id":200,"user_id":9,"username":"dave","post_date":1500,"message_plain_text":"old","is_first_post":false},
+                {"post_id":1,"thread_id":200,"user_id":7,"username":"bob","post_date":1000,"message_plain_text":"first","is_first_post":true}
+            ]}"#,
+        )
+        .create_async()
+        .await;
+
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    poll_once(&ctx).await.expect("poll");
+
+    let due = db.due_outbox(now + 1, 10).await.expect("due");
+    assert_eq!(due.len(), 2);
+    let keys: Vec<&str> = due.iter().map(|event| event.dedup_key.as_str()).collect();
+    assert!(keys.contains(&"bump:200:2000"));
+    assert!(keys.contains(&"replies:200:60"));
+
+    let replies = due
+        .iter()
+        .find(|event| event.kind == "new_replies")
+        .expect("replies event");
+    let payload: EventPayload = serde_json::from_str(&replies.payload).expect("payload");
+    match payload {
+        EventPayload::NewReplies { posts, .. } => {
+            assert_eq!(posts.len(), 2);
+            assert_eq!(posts[0].post_id, 56);
+            assert_eq!(posts[0].text, "second");
+            assert_eq!(posts[1].post_id, 60);
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+
+    let subscription = db.get_subscription(200).await.expect("get").expect("sub");
+    assert_eq!(subscription.cursor_post_id, 60);
+    assert_eq!(subscription.cursor_bump_ts, 2000);
+
+    let mut second = Server::new_async().await;
+    let second_mock = second
+        .mock("GET", "/threads/200")
+        .expect(0)
+        .create_async()
+        .await;
+    let ctx2 = context(&db, &second.url(), "http://127.0.0.1:9");
+    poll_once(&ctx2).await.expect("second poll");
+    second_mock.assert_async().await;
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 2);
+}
+
+#[tokio::test]
+async fn bumper_respects_cooldown_and_bumps_when_due() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+
+    db.add_bump_thread(300, now).await.expect("add");
+    let mut cooldown = Server::new_async().await;
+    let cooldown_get = cooldown
+        .mock("GET", "/threads/300")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(300, 1000, false, Some(now + 3600))
+        ))
+        .create_async()
+        .await;
+    let cooldown_post = cooldown
+        .mock("POST", "/threads/300/bump")
+        .expect(0)
+        .create_async()
+        .await;
+    let ctx = context(&db, &cooldown.url(), "http://127.0.0.1:9");
+    bump_once(&ctx).await;
+    cooldown_get.assert_async().await;
+    cooldown_post.assert_async().await;
+    let row = db.get_bump_thread(300).await.expect("get").expect("row");
+    assert_eq!(row.next_available_at, Some(now + 3600));
+    assert!(row.last_error.is_none());
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 0);
+
+    db.add_bump_thread(301, now).await.expect("add 301");
+    let mut due = Server::new_async().await;
+    let due_get = due
+        .mock("GET", "/threads/301")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(301, 1000, true, None)
+        ))
+        .expect_at_least(1)
+        .create_async()
+        .await;
+    let due_post = due
+        .mock("POST", "/threads/301/bump")
+        .with_status(200)
+        .with_body(r#"{"status":"ok","message":"bumped"}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let ctx = context(&db, &due.url(), "http://127.0.0.1:9");
+    bump_once(&ctx).await;
+    due_get.assert_async().await;
+    due_post.assert_async().await;
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+    let row = db.get_bump_thread(301).await.expect("get").expect("row");
+    assert!(row.last_bump_at.is_some());
+}
+
+#[tokio::test]
+async fn manual_bump_reports_outcome_without_outbox_duplicate() {
+    let (_dir, db) = open_db().await;
+    let mut server = Server::new_async().await;
+    let _get = server
+        .mock("GET", "/threads/302")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(302, 1000, true, None)
+        ))
+        .create_async()
+        .await;
+    let _post = server
+        .mock("POST", "/threads/302/bump")
+        .with_status(200)
+        .with_body(r#"{"status":"ok","message":"bumped"}"#)
+        .create_async()
+        .await;
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    let outcome = manual_bump(&ctx, 302).await.expect("manual bump");
+    match outcome {
+        ManualBumpOutcome::Bumped { payload } => {
+            assert_eq!(payload.kind(), "own_bump");
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+
+    let mut cooling = Server::new_async().await;
+    let _get = cooling
+        .mock("GET", "/threads/303")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(303, 1000, false, Some(now_epoch() + 3600))
+        ))
+        .create_async()
+        .await;
+    let ctx = context(&db, &cooling.url(), "http://127.0.0.1:9");
+    let outcome = manual_bump(&ctx, 303).await.expect("manual cooldown");
+    assert!(matches!(outcome, ManualBumpOutcome::NotDue { .. }));
+}
+
+fn msk_hhmm(minute: u16) -> String {
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+#[tokio::test]
+async fn notifier_delivers_defers_when_paused_and_quiet() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    let payload = EventPayload::ThreadBumped {
+        thread_id: 1,
+        title: "T".to_owned(),
+        view_url: "https://lolz.team/threads/1/".to_owned(),
+        forum_id: 1039,
+        user_id: 2,
+        username: "u".to_owned(),
+        bump_ts: now,
+    };
+
+    let mut server = Server::new_async().await;
+    let send_mock = server
+        .mock("POST", "/botTESTTOKEN/sendMessage")
+        .match_header(
+            "content-type",
+            mockito::Matcher::Regex("application/json".into()),
+        )
+        .with_status(200)
+        .with_body(
+            r#"{"ok":true,"result":{"message_id":1,"date":0,"chat":{"id":1,"type":"private"}}}"#,
+        )
+        .expect(1)
+        .create_async()
+        .await;
+
+    db.enqueue_event(&payload, now).await.expect("enqueue");
+    db.set_paused(true, now).await.expect("pause");
+    let ctx = context(&db, "http://127.0.0.1:9", &server.url());
+    notify_once(&ctx).await.expect("paused");
+    assert_eq!(db.pending_outbox_count().await.expect("pending"), 1);
+
+    db.set_paused(false, now).await.expect("resume");
+    let minute = msk_minute_of_day(now_epoch());
+    let start = (minute + 1439) % 1440;
+    let end = (minute + 2) % 1440;
+    let quiet = format!("{}-{}", msk_hhmm(start), msk_hhmm(end));
+    db.set_setting_validated(KEY_QUIET_HOURS, &quiet, now)
+        .await
+        .expect("quiet");
+    notify_once(&ctx).await.expect("quiet");
+    assert_eq!(db.pending_outbox_count().await.expect("pending"), 1);
+    assert!(db
+        .due_outbox(now_epoch() + 1, 10)
+        .await
+        .expect("deferred")
+        .is_empty());
+
+    db.set_setting_validated(KEY_QUIET_HOURS, "off", now)
+        .await
+        .expect("quiet off");
+    let deferred = db
+        .due_outbox(now_epoch() + 100_000, 10)
+        .await
+        .expect("due later");
+    assert_eq!(deferred.len(), 1);
+    db.defer_outbox(deferred[0].id, 0).await.expect("undefer");
+    notify_once(&ctx).await.expect("deliver");
+    assert_eq!(db.pending_outbox_count().await.expect("pending"), 0);
+    send_mock.assert_async().await;
+}

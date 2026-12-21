@@ -1,0 +1,42 @@
+[package]
+name = "lolz-bot"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+description = "Self-hosted Telegram bot for Lolzteam thread bumping, subscriptions, and bump analytics"
+license = "MIT"
+publish = false
+
+[lib]
+name = "lolz_bot"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lolz-bot"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+dotenvy = "0.15"
+frankenstein = { version = "0.54", default-features = false, features = ["client-reqwest"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "query", "system-proxy"] }
+secrecy = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+
+[dev-dependencies]
+mockito = "1"
+proptest = "1.12.0"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true

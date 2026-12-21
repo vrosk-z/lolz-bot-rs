@@ -1,0 +1,81 @@
+//! Pure text helpers shared by parsers and views.
+
+/// Escape text for Telegram HTML parse mode.
+#[must_use]
+pub fn html_escape(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+/// Truncate by character count, appending an ellipsis when shortened.
+#[must_use]
+pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_owned();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let mut truncated: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
+    truncated.push('…');
+    truncated
+}
+
+/// Collapse whitespace and drop `[IMG]` placeholders for notification snippets.
+#[must_use]
+pub fn snippet(raw: &str, max_chars: usize) -> String {
+    let cleaned: Vec<&str> = raw
+        .split_whitespace()
+        .filter(|token| !token.eq_ignore_ascii_case("[IMG]"))
+        .collect();
+    let joined = cleaned.join(" ");
+    truncate_chars(&joined, max_chars)
+}
+
+/// Format a duration in seconds as compact Russian text such as `18ч 05м`.
+#[must_use]
+pub fn format_duration_ru(seconds: Option<i64>) -> String {
+    let Some(total) = seconds.filter(|value| *value > 0) else {
+        return "—".to_owned();
+    };
+    let mins = total / 60;
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    let days = hours / 24;
+    let rem_hours = hours % 24;
+    if days > 0 {
+        format!("{days}д {rem_hours}ч")
+    } else if hours > 0 {
+        format!("{hours}ч {rem_mins:02}м")
+    } else {
+        format!("{rem_mins}м")
+    }
+}
+
+/// Estimate a bump tier label from an observed interval in seconds.
+#[must_use]
+pub fn guess_cooldown_label(interval_sec: Option<i64>) -> String {
+    let Some(interval) = interval_sec.filter(|value| *value > 0) else {
+        return "?".to_owned();
+    };
+    let hours = interval as f64 / 3600.0;
+    if hours <= 13.5 {
+        "~12ч".to_owned()
+    } else if hours <= 20.0 {
+        "~18ч".to_owned()
+    } else if hours <= 38.0 {
+        "~36ч".to_owned()
+    } else if hours <= 52.0 {
+        "~48ч".to_owned()
+    } else {
+        format!("~{}ч", hours.round() as i64)
+    }
+}
