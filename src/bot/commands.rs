@@ -16,6 +16,13 @@ pub enum ForumAction {
         /// Raw alert mode argument.
         mode: String,
     },
+    /// Toggle new-thread alerts for a tracked forum.
+    New {
+        /// Raw forum id argument.
+        forum_id: String,
+        /// Raw toggle argument (`on`/`off`).
+        enabled: String,
+    },
 }
 
 /// Auto-bump management subcommand.
@@ -141,7 +148,16 @@ pub fn parse_command(text: &str) -> Option<Command> {
                     }),
                     _ => Command::Invalid("/forums alert <id> off|above|all"),
                 },
-                _ => Command::Invalid("/forums [add <id>|remove <id>|alert <id> off|above|all]"),
+                "new" => match (arg(1), arg(2)) {
+                    (Some(forum_id), Some(enabled)) => Command::Forums(ForumAction::New {
+                        forum_id: forum_id.to_owned(),
+                        enabled: enabled.to_owned(),
+                    }),
+                    _ => Command::Invalid("/forums new <id> on|off"),
+                },
+                _ => Command::Invalid(
+                    "/forums [add <id>|remove <id>|alert <id> off|above|all|new <id> on|off]",
+                ),
             },
         },
         "bump" => match arg(0) {

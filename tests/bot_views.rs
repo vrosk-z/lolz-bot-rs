@@ -35,6 +35,13 @@ fn parses_slash_commands() {
         }))
     );
     assert_eq!(
+        parse_command("/forums new 910 on"),
+        Some(Command::Forums(ForumAction::New {
+            forum_id: "910".to_owned(),
+            enabled: "on".to_owned(),
+        }))
+    );
+    assert_eq!(
         parse_command("/forums add 1039"),
         Some(Command::Forums(ForumAction::Add("1039".to_owned())))
     );
@@ -81,7 +88,7 @@ fn renders_own_bump_with_escaping_and_button() {
     };
     let view = render_event(&payload);
     assert!(view.text.contains("A &lt;b&gt;title&lt;/b&gt;"));
-    assert!(view.text.contains("#2 (живая #1)"));
+    assert!(view.text.contains("#2 (без закрепов: #1)"));
     let keyboard = view.keyboard.expect("keyboard");
     let first_row = keyboard.inline_keyboard.first().expect("row");
     let button = first_row.first().expect("button");
@@ -147,8 +154,32 @@ fn renders_single_and_digest_replies() {
             .collect(),
     };
     let digest_view = render_event(&digest);
-    assert!(digest_view.text.contains("Новых ответов: <b>3</b>"));
+    assert!(digest_view.text.contains("Сообщений: <b>3</b>"));
     assert!(digest_view.text.contains("user3"));
+}
+
+#[test]
+fn renders_new_thread_without_truncation() {
+    let long_body = "Нужен Telegram-бот на Rust с SQLite.\n".repeat(16);
+    let payload = EventPayload::NewThread {
+        thread_id: 99,
+        title: "Разработка Telegram-бота на Rust для автоматизации форума без обрезки заголовка"
+            .to_owned(),
+        view_url: "https://lolz.team/threads/99/".to_owned(),
+        forum_id: 910,
+        forum_title: "Поиск исполнителей".to_owned(),
+        user_id: 12,
+        username: "client".to_owned(),
+        created_at: 1_700_000_000,
+        text: long_body,
+    };
+    let view = render_event(&payload);
+    assert!(view.text.contains("Новая тема · Поиск исполнителей"));
+    assert!(view
+        .text
+        .contains("автоматизации форума без обрезки заголовка"));
+    assert!(view.text.contains("<blockquote expandable>"));
+    assert!(view.text.contains("client"));
 }
 
 #[test]
@@ -176,7 +207,8 @@ fn sample_menu() -> MenuData {
         pending_events: 0,
         bump_threads: vec![BumpThreadView {
             thread_id: 10,
-            title: "My thread".to_owned(),
+            title: "My thread with a full readable title without cutting it".to_owned(),
+            view_url: "https://lolz.team/threads/10/".to_owned(),
             forum_id: 1039,
             pos: Some(3),
             live_pos: Some(2),
@@ -196,12 +228,17 @@ fn renders_menu_and_positions() {
     let now = 1_700_000_000;
     let menu = render_menu(&sample_menu(), now);
     assert!(menu.text.contains("работает"));
-    assert!(menu.text.contains("Тема 10"));
+    assert!(menu
+        .text
+        .contains("My thread with a full readable title without cutting it"));
+    assert!(menu.text.contains("https://lolz.team/threads/10/"));
     let keyboard = menu.keyboard.expect("keyboard");
     assert!(keyboard.inline_keyboard.len() >= 4);
 
     let positions = render_positions(&sample_menu(), now);
-    assert!(positions.text.contains("Позиция: <b>#3 (живая #2)</b>"));
+    assert!(positions
+        .text
+        .contains("Позиция: <b>#3 (без закрепов: #2)</b>"));
 }
 
 #[test]
@@ -210,6 +247,7 @@ fn renders_analytics_views() {
         forum_id: 1039,
         title: "Free dev".to_owned(),
         alert_mode: "off".to_owned(),
+        alert_new: 0,
         added_at: 1,
     }];
     let top = render_top(
@@ -263,6 +301,7 @@ fn renders_lists_and_status() {
             last_polled_at: None,
         },
         title: "Thread".to_owned(),
+        view_url: "https://lolz.team/threads/10/".to_owned(),
     }];
     assert!(render_subscriptions(&subs).text.contains("ответы и бампы"));
 
@@ -270,9 +309,12 @@ fn renders_lists_and_status() {
         forum_id: 1039,
         title: "Free dev".to_owned(),
         alert_mode: "above".to_owned(),
+        alert_new: 1,
         added_at: 1,
     }];
-    assert!(render_forums(&forums).text.contains("выше меня"));
+    let forums_view = render_forums(&forums);
+    assert!(forums_view.text.contains("выше меня"));
+    assert!(forums_view.text.contains("новые темы: <b>вкл</b>"));
 
     let bumps = vec![BumpThreadView::from_parts(
         &BumpThread {

@@ -9,7 +9,8 @@ use frankenstein::methods::{
     SendMessageParams, SetMyCommandsParams,
 };
 use frankenstein::types::{
-    AllowedUpdate, BotCommand, BotFullInfo, ChatId, InlineKeyboardMarkup, Message, ReplyMarkup,
+    AllowedUpdate, BotCommand, BotFullInfo, ChatId, InlineKeyboardMarkup, LinkPreviewOptions,
+    Message, ReplyMarkup,
 };
 use frankenstein::updates::Update;
 use frankenstein::{AsyncTelegramApi as _, ParseMode};
@@ -162,7 +163,13 @@ impl TelegramClient {
             text: text.to_owned(),
             parse_mode: Some(ParseMode::Html),
             entities: None,
-            link_preview_options: None,
+            link_preview_options: Some(LinkPreviewOptions {
+                is_disabled: Some(true),
+                url: None,
+                prefer_small_media: None,
+                prefer_large_media: None,
+                show_above_text: None,
+            }),
             disable_notification: Some(false),
             protect_content: None,
             allow_paid_broadcast: None,
@@ -190,7 +197,13 @@ impl TelegramClient {
             text: Some(text.to_owned()),
             parse_mode: Some(ParseMode::Html),
             entities: None,
-            link_preview_options: None,
+            link_preview_options: Some(LinkPreviewOptions {
+                is_disabled: Some(true),
+                url: None,
+                prefer_small_media: None,
+                prefer_large_media: None,
+                show_above_text: None,
+            }),
             rich_message: None,
             reply_markup: keyboard,
         };

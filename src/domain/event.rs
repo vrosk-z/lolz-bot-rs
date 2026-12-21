@@ -101,6 +101,27 @@ pub enum EventPayload {
         /// New replies sorted by post id ascending.
         posts: Vec<ReplyPreview>,
     },
+    /// A newly created open thread discovered in a tracked forum.
+    NewThread {
+        /// Thread identifier.
+        thread_id: i64,
+        /// Thread title.
+        title: String,
+        /// Thread URL.
+        view_url: String,
+        /// Forum identifier.
+        forum_id: i64,
+        /// Forum display title.
+        forum_title: String,
+        /// Author user identifier.
+        user_id: i64,
+        /// Author username.
+        username: String,
+        /// Thread creation timestamp.
+        created_at: i64,
+        /// Cleaned first-post plain text (may be empty).
+        text: String,
+    },
 }
 
 impl EventPayload {
@@ -112,6 +133,7 @@ impl EventPayload {
             Self::DetectedBump { .. } => "detected_bump",
             Self::ThreadBumped { .. } => "thread_bumped",
             Self::NewReplies { .. } => "new_replies",
+            Self::NewThread { .. } => "new_thread",
         }
     }
 
@@ -134,6 +156,7 @@ impl EventPayload {
                 let max_post_id = posts.iter().map(|post| post.post_id).max().unwrap_or(0);
                 format!("replies:{thread_id}:{max_post_id}")
             }
+            Self::NewThread { thread_id, .. } => format!("new_thread:{thread_id}"),
         }
     }
 }

@@ -6,9 +6,7 @@ use crate::domain::callback::Callback;
 use crate::domain::event::EventPayload;
 use crate::domain::settings::QuietHours;
 use crate::domain::subscription::WatchEvents;
-use crate::domain::text::{
-    format_duration_ru, guess_cooldown_label, html_escape, snippet, truncate_chars,
-};
+use crate::domain::text::{format_duration_ru, guess_cooldown_label, html_escape, truncate_chars};
 use crate::domain::thread::ThreadInfo;
 use crate::storage::analytics::{RecentBump, TopBumper};
 use crate::storage::bump_threads::BumpThread;
@@ -19,6 +17,9 @@ use crate::storage::threads::ThreadRecord;
 use crate::telegram::markup::{callback_button, keyboard, url_button};
 
 use super::time::{fmt_datetime_msk, fmt_hm_msk, fmt_short_msk};
+
+const QUOTE_EXPAND_CHARS: usize = 450;
+const QUOTE_EXPAND_LINES: usize = 8;
 
 /// Rendered message with an optional inline keyboard.
 #[derive(Clone, Debug)]
@@ -56,6 +57,8 @@ pub struct BumpThreadView {
     pub thread_id: i64,
     /// Cached title.
     pub title: String,
+    /// Cached thread URL.
+    pub view_url: String,
     /// Cached forum identifier.
     pub forum_id: i64,
     /// Listing position.
@@ -77,6 +80,9 @@ impl BumpThreadView {
         Self {
             thread_id: row.thread_id,
             title: record.map(|value| value.title.clone()).unwrap_or_default(),
+            view_url: record
+                .map(|value| value.view_url.clone())
+                .unwrap_or_default(),
             forum_id: record.map(|value| value.forum_id).unwrap_or(0),
             pos: record.and_then(|value| value.pos),
             live_pos: record.and_then(|value| value.live_pos),
@@ -144,25 +150,53 @@ pub struct SubscriptionView {
     pub subscription: Subscription,
     /// Cached thread title.
     pub title: String,
+    /// Cached thread URL.
+    pub view_url: String,
+}
+
+fn title_link(title: &str, url: &str) -> String {
+    let escaped = html_escape(title);
+    let trimmed_url = url.trim();
+    if trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://") {
+        format!(
+            "<a href=\"{}\"><b>{escaped}</b></a>",
+            html_escape(trimmed_url)
+        )
+    } else {
+        format!("<b>{escaped}</b>")
+    }
+}
+
+fn render_blockquote(text: &str) -> String {
+    let escaped = html_escape(text);
+    if text.chars().count() > QUOTE_EXPAND_CHARS || text.lines().count() > QUOTE_EXPAND_LINES {
+        format!("<blockquote expandable>{escaped}</blockquote>")
+    } else {
+        format!("<blockquote>{escaped}</blockquote>")
+    }
 }
 
 fn format_cooldown(view: &BumpThreadView, now: i64) -> String {
     match view.next_available_at {
         Some(available_at) if available_at > now => {
             let remaining = format_duration_ru(Some(available_at - now));
-            format!("до {}", fmt_datetime_msk(Some(available_at)))
-                + &format!(" (через {remaining})")
+            format!(
+                "<code>{}</code> (через {remaining})",
+                fmt_datetime_msk(Some(available_at))
+            )
         }
-        Some(_) => "готов сейчас".to_owned(),
+        Some(_) => "<b>готов сейчас</b>".to_owned(),
         None => "проверяется".to_owned(),
     }
 }
 
 fn format_position(pos: Option<i64>, live_pos: Option<i64>) -> String {
     match (pos, live_pos) {
-        (Some(pos), Some(live)) if live > 0 && live != pos => format!("#{pos} (живая #{live})"),
+        (Some(pos), Some(live)) if live > 0 && live != pos => {
+            format!("#{pos} (без закрепов: #{live})")
+        }
         (Some(pos), _) => format!("#{pos}"),
-        _ => "позиция неизвестна".to_owned(),
+        _ => "не определена".to_owned(),
     }
 }
 
@@ -182,11 +216,10 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
         } => {
             let mut lines = vec![
                 "🚀 <b>Тема поднята</b>".to_owned(),
-                format!("<b>{}</b>", html_escape(&truncate_chars(title, 90))),
-                format!("Тема: <code>{thread_id}</code>"),
-                format!("Позиция: <b>{}</b>", format_position(*pos, *live_pos)),
+                title_link(title, view_url),
                 format!(
-                    "Время бампа: <code>{}</code>",
+                    "Позиция: <b>{}</b> · <code>{}</code>",
+                    format_position(*pos, *live_pos),
                     fmt_datetime_msk(Some(*bump_ts))
                 ),
             ];
@@ -196,13 +229,13 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
                     fmt_datetime_msk(Some(*next))
                 ));
             }
+            lines.push(format!("ID: <code>{thread_id}</code>"));
             RenderedView::with_keyboard(
                 lines.join("\n"),
                 keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
             )
         }
         EventPayload::DetectedBump {
-            thread_id,
             title,
             view_url,
             forum_id,
@@ -217,16 +250,17 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             my_pos,
             my_live_pos,
             own,
+            ..
         } => {
             let header = if *own {
-                "🖐 <b>Обнаружен бамп моей темы</b>".to_owned()
+                "🖐 <b>Бамп моей темы</b>".to_owned()
             } else {
                 format!("⚡ <b>Бамп · раздел {forum_id}</b>")
             };
             let mut pos_text = if *sticky {
                 format!("#{pos_after} (закреп)")
             } else if *live_pos_after > 0 && *live_pos_after != *pos_after {
-                format!("#{pos_after} (живая #{live_pos_after})")
+                format!("#{pos_after} (без закрепов: #{live_pos_after})")
             } else {
                 format!("#{pos_after}")
             };
@@ -237,15 +271,13 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             }
             let mut lines = vec![
                 header,
+                title_link(title, view_url),
                 format!(
-                    "Автор: <b>{}</b> (<code>{user_id}</code>)",
-                    html_escape(username)
-                ),
-                format!("Тема: {}", html_escape(&truncate_chars(title, 90))),
-                format!(
-                    "Позиция: {pos_text} · <code>{}</code>",
+                    "Автор: <b>{}</b> (<code>{user_id}</code>) · <code>{}</code>",
+                    html_escape(username),
                     fmt_hm_msk(Some(*bump_ts))
                 ),
+                format!("Позиция: <b>{pos_text}</b>"),
             ];
             if let Some(interval) = interval_sec.filter(|value| *value > 60) {
                 lines.push(format!(
@@ -262,7 +294,6 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
                     ));
                 }
             }
-            let _ = thread_id;
             RenderedView::with_keyboard(
                 lines.join("\n"),
                 keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
@@ -279,15 +310,13 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
         } => {
             let lines = [
                 format!("⚡ <b>Тема поднята · раздел {forum_id}</b>"),
+                title_link(title, view_url),
                 format!(
-                    "Автор: <b>{}</b> (<code>{user_id}</code>)",
-                    html_escape(username)
-                ),
-                format!("Тема: {}", html_escape(&truncate_chars(title, 90))),
-                format!(
-                    "Тема: <code>{thread_id}</code> · <code>{}</code>",
+                    "Автор: <b>{}</b> (<code>{user_id}</code>) · <code>{}</code>",
+                    html_escape(username),
                     fmt_hm_msk(Some(*bump_ts))
                 ),
+                format!("ID: <code>{thread_id}</code>"),
             ];
             RenderedView::with_keyboard(
                 lines.join("\n"),
@@ -302,7 +331,7 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
         } => {
             let mut lines = vec![
                 format!("💬 <b>Новые ответы · тема {thread_id}</b>"),
-                format!("<b>{}</b>", html_escape(&truncate_chars(title, 90))),
+                title_link(title, view_url),
             ];
             if posts.len() == 1 {
                 if let Some(post) = posts.first() {
@@ -311,22 +340,49 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
                         html_escape(&post.username),
                         fmt_short_msk(Some(post.post_date))
                     ));
-                    lines.push(String::new());
-                    lines.push(format!(
-                        "<blockquote>{}</blockquote>",
-                        html_escape(&post.text)
-                    ));
+                    if !post.text.trim().is_empty() {
+                        lines.push(String::new());
+                        lines.push(render_blockquote(&post.text));
+                    }
                 }
             } else {
-                lines.push(format!("Новых ответов: <b>{}</b>", posts.len()));
+                lines.push(format!("Сообщений: <b>{}</b>", posts.len()));
+                lines.push(String::new());
                 for post in posts.iter().rev().take(5) {
                     lines.push(format!(
-                        "• <b>{}</b> ({}): {}",
+                        "• <b>{}</b> (<code>{}</code>)\n{}",
                         html_escape(&post.username),
                         fmt_short_msk(Some(post.post_date)),
-                        html_escape(&snippet(&post.text, 120))
+                        render_blockquote(&post.text)
                     ));
                 }
+            }
+            RenderedView::with_keyboard(
+                lines.join("\n"),
+                keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
+            )
+        }
+        EventPayload::NewThread {
+            title,
+            view_url,
+            forum_title,
+            username,
+            created_at,
+            text,
+            ..
+        } => {
+            let mut lines = vec![
+                format!("🆕 <b>Новая тема · {}</b>", html_escape(forum_title)),
+                title_link(title, view_url),
+                format!(
+                    "Автор: <b>{}</b> · <code>{}</code>",
+                    html_escape(username),
+                    fmt_hm_msk(Some(*created_at))
+                ),
+            ];
+            if !text.trim().is_empty() {
+                lines.push(String::new());
+                lines.push(render_blockquote(text));
             }
             RenderedView::with_keyboard(
                 lines.join("\n"),
@@ -347,43 +403,53 @@ pub fn render_menu(data: &MenuData, now: i64) -> RenderedView {
     let mut lines = vec![
         format!("<b>lolz-bot</b> · {state}"),
         format!(
-            "Подписки: <b>{}</b> · разделы: <b>{}</b> · очередь: <b>{}</b>",
-            data.subscriptions, data.forums, data.pending_events
+            "Разделы: <b>{}</b> · подписки: <b>{}</b> · в очереди: <b>{}</b>",
+            data.forums, data.subscriptions, data.pending_events
         ),
     ];
     if data.bump_threads.is_empty() {
-        lines
-            .push("Автобамп: темы не добавлены (<code>/bump add &lt;url|id&gt;</code>)".to_owned());
+        lines.push(String::new());
+        lines.push("Автобамп не настроен: <code>/bump add &lt;ссылка или id&gt;</code>".to_owned());
     } else {
         for view in &data.bump_threads {
             lines.push(String::new());
-            let title = if view.title.is_empty() {
-                String::new()
+            let heading = if view.title.is_empty() {
+                format!("<b>Тема {}</b>", view.thread_id)
             } else {
-                format!(" — {}", html_escape(&truncate_chars(&view.title, 60)))
+                title_link(&view.title, &view.view_url)
             };
-            lines.push(format!("📌 <b>Тема {}</b>{title}", view.thread_id));
+            lines.push(format!("📌 {heading}"));
             lines.push(format!(
-                "   {} · КД: {}",
+                "Позиция: <b>{}</b>\nСледующий бамп: {}",
                 format_position(view.pos, view.live_pos),
                 format_cooldown(view, now)
             ));
             if let Some(error) = view.last_error.as_deref().filter(|value| !value.is_empty()) {
-                lines.push(format!("   ⚠ {}", html_escape(&truncate_chars(error, 80))));
+                lines.push(format!("⚠ <code>{}</code>", html_escape(error)));
             }
         }
     }
-    lines.push(String::new());
-    lines.push(format!(
-        "Опрос подписок: {} · трекер: {}",
-        fmt_short_msk(data.last_poll_at),
-        fmt_short_msk(data.last_track_at)
-    ));
-    if let Some(error) = data.last_error.as_deref().filter(|value| !value.is_empty()) {
-        lines.push(format!(
-            "Ошибка: <code>{}</code>",
-            html_escape(&truncate_chars(error, 120))
+    let mut updated = Vec::new();
+    if let Some(track_at) = data.last_track_at {
+        updated.push(format!(
+            "трекер <code>{}</code>",
+            fmt_short_msk(Some(track_at))
         ));
+    }
+    if data.subscriptions > 0 {
+        if let Some(poll_at) = data.last_poll_at {
+            updated.push(format!(
+                "подписки <code>{}</code>",
+                fmt_short_msk(Some(poll_at))
+            ));
+        }
+    }
+    if !updated.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("Обновлено: {}", updated.join(" · ")));
+    }
+    if let Some(error) = data.last_error.as_deref().filter(|value| !value.is_empty()) {
+        lines.push(format!("⚠ Ошибка: <code>{}</code>", html_escape(error)));
     }
 
     let mut rows = vec![vec![
@@ -421,26 +487,28 @@ pub fn render_positions(data: &MenuData, now: i64) -> RenderedView {
     let mut lines = vec!["<b>📊 Мои темы</b>".to_owned()];
     if data.bump_threads.is_empty() {
         lines.push(
-            "Темы для автобампа не добавлены: <code>/bump add &lt;url|id&gt;</code>".to_owned(),
+            "Темы для автобампа не добавлены: <code>/bump add &lt;ссылка или id&gt;</code>"
+                .to_owned(),
         );
     }
     for view in &data.bump_threads {
         lines.push(String::new());
-        let title = if view.title.is_empty() {
-            String::new()
+        let heading = if view.title.is_empty() {
+            format!("<b>Тема {}</b>", view.thread_id)
         } else {
-            format!(" — {}", html_escape(&truncate_chars(&view.title, 70)))
+            title_link(&view.title, &view.view_url)
         };
-        lines.push(format!("<b>Тема {}</b>{title}", view.thread_id));
+        lines.push(format!("📌 {heading}"));
         lines.push(format!(
-            "Позиция: <b>{}</b>",
-            format_position(view.pos, view.live_pos)
+            "Позиция: <b>{}</b> · ID: <code>{}</code>",
+            format_position(view.pos, view.live_pos),
+            view.thread_id
         ));
         lines.push(format!(
-            "Посл. бамп: <code>{}</code>",
+            "Последний бамп: <code>{}</code>",
             fmt_datetime_msk(view.last_bump_at)
         ));
-        lines.push(format!("КД: {}", format_cooldown(view, now)));
+        lines.push(format!("Следующий бамп: {}", format_cooldown(view, now)));
     }
     let rows = vec![vec![
         callback_button("🔄 Обновить", Callback::Positions.encode()),
@@ -487,15 +555,13 @@ pub fn render_top(
         let position = row
             .best_pos
             .map(|pos| format!("#{pos}"))
-            .unwrap_or_else(|| "—".to_owned());
+            .unwrap_or_else(|| "н/д".to_owned());
         lines.push(format!(
-            "{}. <b>{}</b> (<code>{}</code>) — <b>{}</b> бамп. · КД: <code>{}</code> · поз. {} · {}",
+            "{}. <b>{}</b>: <b>{}</b> бамп. · КД <code>{}</code> · поз. {position} · <code>{}</code>",
             index.saturating_add(1),
             html_escape(&row.username),
-            row.user_id,
             row.bump_count,
             cooldown,
-            position,
             fmt_short_msk(Some(row.last_bump_ts))
         ));
     }
@@ -599,19 +665,22 @@ pub fn render_recent_bumps(
 pub fn render_subscriptions(subs: &[SubscriptionView]) -> RenderedView {
     let mut lines = vec!["<b>🔔 Подписки на темы</b>".to_owned()];
     if subs.is_empty() {
-        lines.push("Подписок нет: <code>/watch &lt;url|id&gt;</code>".to_owned());
+        lines.push(
+            "Подписок нет.\nДобавить тему: <code>/watch &lt;ссылка или id&gt;</code>\nСледить за новыми темами в разделе: /forums"
+                .to_owned(),
+        );
     }
     let mut rows = Vec::new();
     for item in subs {
-        let title = if item.title.is_empty() {
-            format!("тема {}", item.subscription.thread_id)
+        let heading = if item.title.is_empty() {
+            format!("<b>Тема {}</b>", item.subscription.thread_id)
         } else {
-            truncate_chars(&item.title, 70)
+            title_link(&item.title, &item.view_url)
         };
+        lines.push(String::new());
         lines.push(format!(
-            "• <code>{}</code> {} — {}",
+            "• {heading}\nID: <code>{}</code> · события: {}",
             item.subscription.thread_id,
-            html_escape(&title),
             item.subscription.events().label_ru()
         ));
         rows.push(vec![callback_button(
@@ -629,7 +698,7 @@ pub fn render_subscriptions(subs: &[SubscriptionView]) -> RenderedView {
 /// Tracked forums view.
 #[must_use]
 pub fn render_forums(forums: &[TrackedForum]) -> RenderedView {
-    let mut lines = vec!["<b>🗂 Отслеживаемые разделы</b>".to_owned()];
+    let mut lines = vec!["<b>🗂 Разделы</b>".to_owned()];
     if forums.is_empty() {
         lines.push("Разделы не добавлены: <code>/forums add &lt;id&gt;</code>".to_owned());
     }
@@ -639,29 +708,44 @@ pub fn render_forums(forums: &[TrackedForum]) -> RenderedView {
             .mode()
             .map(|value| value.label_ru())
             .unwrap_or("ошибка");
+        let new_label = if forum.watches_new() {
+            "вкл"
+        } else {
+            "выкл"
+        };
         let title = if forum.title.is_empty() {
             format!("Раздел {}", forum.forum_id)
         } else {
-            format!("{} ({})", truncate_chars(&forum.title, 40), forum.forum_id)
+            forum.title.clone()
         };
+        lines.push(String::new());
         lines.push(format!(
-            "• <b>{}</b> — алерты: {}",
+            "<b>{}</b> (<code>{}</code>)\nБампы: <b>{mode}</b> · новые темы: <b>{new_label}</b>",
             html_escape(&title),
-            mode
+            forum.forum_id
         ));
         rows.push(vec![
             callback_button(
-                format!("Алерты: {} (сменить)", mode),
+                format!("Бампы {}: {mode}", forum.forum_id),
                 Callback::CycleForumAlert(forum.forum_id).encode(),
             ),
             callback_button(
-                format!("Удалить {}", forum.forum_id),
+                format!("Новые {}: {new_label}", forum.forum_id),
+                Callback::ToggleForumNew(forum.forum_id).encode(),
+            ),
+            callback_button(
+                format!("Убрать {}", forum.forum_id),
                 Callback::RemoveForum(forum.forum_id).encode(),
             ),
         ]);
     }
     lines.push(String::new());
-    lines.push("Команды: <code>/forums add &lt;id&gt;</code>, <code>/forums remove &lt;id&gt;</code>, <code>/forums alert &lt;id&gt; off|above|all</code>".to_owned());
+    lines.push(
+        "Добавить раздел: <code>/forums add &lt;id&gt;</code>\n\
+         Новые темы: <code>/forums new &lt;id&gt; on|off</code>\n\
+         Бампы: <code>/forums alert &lt;id&gt; off|above|all</code>"
+            .to_owned(),
+    );
     rows.push(vec![
         callback_button("🔄 Обновить", Callback::Forums.encode()),
         callback_button("🏠 Меню", Callback::Menu.encode()),
@@ -677,14 +761,14 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
         .map_or_else(|| "off".to_owned(), QuietHours::format);
     let text = format!(
         "<b>⚙ Настройки</b>\n\n\
-         <code>sub_poll_interval_sec</code> = <b>{}</b>\n\
-         <code>track_interval_sec</code> = <b>{}</b>\n\
-         <code>track_pages</code> = <b>{}</b>\n\
-         <code>bump_poll_interval_sec</code> = <b>{}</b>\n\
-         <code>quiet_hours</code> = <b>{}</b>\n\
+         <code>sub_poll_interval_sec</code> = <b>{}</b> (опрос подписок, сек)\n\
+         <code>track_interval_sec</code> = <b>{}</b> (опрос разделов, сек)\n\
+         <code>track_pages</code> = <b>{}</b> (страниц на раздел)\n\
+         <code>bump_poll_interval_sec</code> = <b>{}</b> (перепроверка КД, сек)\n\
+         <code>quiet_hours</code> = <b>{}</b> (тихие часы, МСК)\n\
          <code>paused</code> = <b>{}</b>\n\n\
-         Изменить: <code>/settings set &lt;key&gt; &lt;value&gt;</code>\n\
-         Тихие часы (МСК): <code>/settings set quiet_hours 23:00-09:00</code> или <code>off</code>",
+         Изменить: <code>/settings set &lt;ключ&gt; &lt;значение&gt;</code>\n\
+         Пример: <code>/settings set quiet_hours 23:00-09:00</code>",
         settings.sub_poll_interval_sec,
         settings.track_interval_sec,
         settings.track_pages,
@@ -704,19 +788,19 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
 pub fn render_bump_list(threads: &[BumpThreadView], now: i64) -> RenderedView {
     let mut lines = vec!["<b>🚀 Автобамп</b>".to_owned()];
     if threads.is_empty() {
-        lines.push("Темы не добавлены: <code>/bump add &lt;url|id&gt;</code>".to_owned());
+        lines.push("Темы не добавлены: <code>/bump add &lt;ссылка или id&gt;</code>".to_owned());
     }
     let mut rows = Vec::new();
     for view in threads {
-        let title = if view.title.is_empty() {
-            format!("тема {}", view.thread_id)
+        let heading = if view.title.is_empty() {
+            format!("<b>Тема {}</b>", view.thread_id)
         } else {
-            truncate_chars(&view.title, 60)
+            title_link(&view.title, &view.view_url)
         };
+        lines.push(String::new());
         lines.push(format!(
-            "• <code>{}</code> {} — {}",
+            "• {heading}\nID: <code>{}</code> · следующий бамп: {}",
             view.thread_id,
-            html_escape(&title),
             format_cooldown(view, now)
         ));
         rows.push(vec![callback_button(
@@ -725,7 +809,12 @@ pub fn render_bump_list(threads: &[BumpThreadView], now: i64) -> RenderedView {
         )]);
     }
     lines.push(String::new());
-    lines.push("Команды: <code>/bump add &lt;url|id&gt;</code>, <code>/bump remove &lt;url|id&gt;</code>, <code>/bump now &lt;url|id&gt;</code>".to_owned());
+    lines.push(
+        "Добавить: <code>/bump add &lt;ссылка или id&gt;</code>\n\
+         Убрать: <code>/bump remove &lt;ссылка или id&gt;</code>\n\
+         Поднять сейчас: <code>/bump now &lt;ссылка или id&gt;</code>"
+            .to_owned(),
+    );
     rows.push(vec![
         callback_button("🔄 Обновить", Callback::BumpList.encode()),
         callback_button("🏠 Меню", Callback::Menu.encode()),
@@ -744,33 +833,34 @@ pub fn render_status(data: &StatusData) -> RenderedView {
         value
             .as_deref()
             .filter(|text| !text.is_empty())
-            .map(|text| html_escape(&truncate_chars(text, 120)))
-            .unwrap_or_else(|| "none".to_owned())
+            .map(html_escape)
+            .unwrap_or_else(|| "нет".to_owned())
     };
     let text = format!(
-        "<b>Статус</b>\n\
-         Пауза: <code>{}</code> · тихие часы: <code>{quiet}</code>\n\
-         Подписки: <code>{}</code> · разделы: <code>{}</code> · автобамп: <code>{}</code>\n\
-         Очередь событий: <code>{}</code> · TG offset: <code>{}</code>\n\
-         Опрос подписок: <code>{}</code>\n\
+        "<b>Статус</b>\n\n\
+         Пауза: <b>{}</b> · тихие часы: <code>{quiet}</code>\n\
+         Разделы: <b>{}</b> · подписки: <b>{}</b> · автобамп: <b>{}</b>\n\
+         В очереди: <b>{}</b> · TG offset: <code>{}</code>\n\n\
          Трекер: <code>{}</code>\n\
-         Ошибка подписок: <code>{}</code>\n\
-         Ошибка трекера: <code>{}</code>\n\
-         Ошибка бампера: <code>{}</code>",
+         Опрос подписок: <code>{}</code>\n\n\
+         Ошибки:\n\
+         • трекер: <code>{}</code>\n\
+         • подписки: <code>{}</code>\n\
+         • бампер: <code>{}</code>",
         if data.settings.paused {
             "да"
         } else {
             "нет"
         },
-        data.subscriptions,
         data.forums,
+        data.subscriptions,
         data.bump_threads,
         data.pending_events,
         data.tg_offset,
-        fmt_datetime_msk(data.last_poll_at),
         fmt_datetime_msk(data.last_track_at),
-        error(&data.last_poll_error),
+        fmt_datetime_msk(data.last_poll_at),
         error(&data.last_track_error),
+        error(&data.last_poll_error),
         error(&data.last_bump_error),
     );
     let rows = vec![vec![
@@ -809,9 +899,9 @@ pub fn render_thread_card(card: &ThreadCard) -> RenderedView {
         "закрыта"
     };
     let mut lines = vec![
-        format!("<b>{}</b>", html_escape(&info.title)),
+        title_link(&info.title, &info.view_url),
         format!(
-            "Тема: <code>{}</code> · раздел <code>{}</code> · {status}",
+            "ID: <code>{}</code> · раздел <code>{}</code> · {status}",
             info.thread_id, info.forum_id
         ),
         format!(
@@ -828,11 +918,11 @@ pub fn render_thread_card(card: &ThreadCard) -> RenderedView {
             fmt_datetime_msk(Some(info.post_date))
         ),
         format!(
-            "Посл. бамп: <code>{}</code>",
+            "Последний бамп: <code>{}</code>",
             fmt_datetime_msk(Some(info.last_bump_date))
         ),
         format!(
-            "Посл. пост: <code>{}</code>",
+            "Последний пост: <code>{}</code>",
             fmt_datetime_msk(Some(info.last_post_date))
         ),
     ];
@@ -853,7 +943,10 @@ pub fn render_thread_card(card: &ThreadCard) -> RenderedView {
                 "бамп доступен".to_owned()
             } else {
                 match info.bump_next_available {
-                    Some(next) => format!("КД до {}", fmt_datetime_msk(Some(next))),
+                    Some(next) => format!(
+                        "следующий после <code>{}</code>",
+                        fmt_datetime_msk(Some(next))
+                    ),
                     None => "недоступен".to_owned(),
                 }
             }
@@ -885,16 +978,19 @@ pub fn render_bump_confirm(info: &ThreadInfo) -> RenderedView {
     let cooldown = if info.bump_can {
         "бамп доступен".to_owned()
     } else if let Some(next) = info.bump_next_available {
-        format!("КД до {}", fmt_datetime_msk(Some(next)))
+        format!(
+            "доступен после <code>{}</code>",
+            fmt_datetime_msk(Some(next))
+        )
     } else {
         info.bump_error
             .as_deref()
-            .map(|error| html_escape(&truncate_chars(error, 120)))
+            .map(html_escape)
             .unwrap_or_else(|| "бамп недоступен".to_owned())
     };
     let text = format!(
-        "<b>Подтвердить бамп?</b>\n\n<b>{}</b>\nТема: <code>{}</code>\nСостояние: {cooldown}",
-        html_escape(&truncate_chars(&info.title, 90)),
+        "<b>Подтвердить бамп?</b>\n\n{}\nID: <code>{}</code>\nСостояние: {cooldown}",
+        title_link(&info.title, &info.view_url),
         info.thread_id
     );
     let rows = vec![vec![
@@ -908,21 +1004,31 @@ pub fn render_bump_confirm(info: &ThreadInfo) -> RenderedView {
 #[must_use]
 pub fn render_help() -> String {
     [
-        "<b>Команды</b>",
+        "<b>Справка</b>",
         "",
-        "/menu — панель управления",
-        "/thread &lt;url|id&gt; — карточка темы",
-        "/watch &lt;url|id&gt; [all|replies|bumps] — подписка на тему",
-        "/unwatch &lt;url|id&gt; — отписаться",
-        "/subs — список подписок",
-        "/forums — разделы и алерты бампов",
-        "/forums add &lt;id&gt; | remove &lt;id&gt; | alert &lt;id&gt; off|above|all",
-        "/bump — автобамп; /bump add|remove|now &lt;url|id&gt;",
-        "/top [forum_id] — топ бамперов за 7 дней",
-        "/bumps [forum_id] — последние бампы",
-        "/settings — настройки; /settings set &lt;key&gt; &lt;value&gt;",
-        "/status — технический статус",
-        "/pause, /resume — пауза уведомлений",
+        "<b>Разделы</b> (новые темы, бампы и статистика):",
+        "<code>/forums</code> список и кнопки переключения",
+        "<code>/forums add &lt;id&gt;</code> добавить раздел (например <code>910</code>)",
+        "<code>/forums new &lt;id&gt; on|off</code> уведомлять о новых темах",
+        "<code>/forums alert &lt;id&gt; off|above|all</code> алерты о бампах",
+        "<code>/top [forum_id]</code> топ бамперов за 7 дней",
+        "<code>/bumps [forum_id]</code> последние бампы",
+        "",
+        "<b>Конкретные темы</b> (ответы и бампы):",
+        "<code>/thread &lt;ссылка|id&gt;</code> карточка темы",
+        "<code>/watch &lt;ссылка|id&gt; [all|replies|bumps]</code> подписаться",
+        "<code>/unwatch &lt;ссылка|id&gt;</code> отписаться",
+        "<code>/subs</code> список подписок",
+        "",
+        "<b>Автобамп своих тем:</b>",
+        "<code>/bump</code> список тем и время следующего бампа",
+        "<code>/bump add|remove|now &lt;ссылка|id&gt;</code>",
+        "",
+        "<b>Управление:</b>",
+        "<code>/menu</code> главная панель",
+        "<code>/settings</code> и <code>/settings set &lt;ключ&gt; &lt;значение&gt;</code>",
+        "<code>/status</code> технический статус",
+        "<code>/pause</code> / <code>/resume</code> пауза уведомлений",
     ]
     .join("\n")
 }

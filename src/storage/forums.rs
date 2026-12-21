@@ -15,6 +15,8 @@ pub struct TrackedForum {
     pub title: String,
     /// Competitor bump alert mode (`off`, `above`, `all`).
     pub alert_mode: String,
+    /// Whether to alert on newly created open threads (`0`/`1`).
+    pub alert_new: i64,
     /// When the forum was added.
     pub added_at: i64,
 }
@@ -24,13 +26,19 @@ impl TrackedForum {
     pub fn mode(&self) -> Result<AlertMode, StorageError> {
         AlertMode::parse(&self.alert_mode).map_err(|_| StorageError::InvalidData("alert mode"))
     }
+
+    /// Whether new-thread notifications are enabled.
+    #[must_use]
+    pub const fn watches_new(&self) -> bool {
+        self.alert_new != 0
+    }
 }
 
 impl Database {
     /// List tracked forums ordered by id.
     pub async fn list_forums(&self) -> StorageResult<Vec<TrackedForum>> {
         Ok(sqlx::query_as(
-            "SELECT forum_id, title, alert_mode, added_at FROM tracked_forums ORDER BY forum_id",
+            "SELECT forum_id, title, alert_mode, alert_new, added_at FROM tracked_forums ORDER BY forum_id",
         )
         .fetch_all(self.pool())
         .await?)
@@ -39,7 +47,7 @@ impl Database {
     /// Fetch one tracked forum.
     pub async fn get_forum(&self, forum_id: i64) -> StorageResult<Option<TrackedForum>> {
         Ok(sqlx::query_as(
-            "SELECT forum_id, title, alert_mode, added_at FROM tracked_forums WHERE forum_id = ?",
+            "SELECT forum_id, title, alert_mode, alert_new, added_at FROM tracked_forums WHERE forum_id = ?",
         )
         .bind(forum_id)
         .fetch_optional(self.pool())
@@ -50,7 +58,7 @@ impl Database {
     pub async fn add_forum(&self, forum_id: i64, title: &str, now: i64) -> StorageResult<bool> {
         let existed = self.get_forum(forum_id).await?.is_some();
         sqlx::query(
-            "INSERT INTO tracked_forums (forum_id, title, alert_mode, added_at) VALUES (?, ?, 'off', ?) \
+            "INSERT INTO tracked_forums (forum_id, title, alert_mode, alert_new, added_at) VALUES (?, ?, 'off', 0, ?) \
              ON CONFLICT(forum_id) DO UPDATE SET title = excluded.title",
         )
         .bind(forum_id)
@@ -78,6 +86,16 @@ impl Database {
     ) -> StorageResult<bool> {
         let result = sqlx::query("UPDATE tracked_forums SET alert_mode = ? WHERE forum_id = ?")
             .bind(mode.as_str())
+            .bind(forum_id)
+            .execute(self.pool())
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Enable or disable new-thread alerts for a tracked forum.
+    pub async fn set_forum_alert_new(&self, forum_id: i64, enabled: bool) -> StorageResult<bool> {
+        let result = sqlx::query("UPDATE tracked_forums SET alert_new = ? WHERE forum_id = ?")
+            .bind(i64::from(enabled))
             .bind(forum_id)
             .execute(self.pool())
             .await?;

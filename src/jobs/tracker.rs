@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::context::AppContext;
 use crate::domain::event::EventPayload;
 use crate::domain::settings::AlertMode;
+use crate::domain::text::clean_multiline;
 use crate::domain::thread::ThreadInfo;
 use crate::storage::forums::TrackedForum;
 use crate::storage::state::{STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR};
@@ -18,6 +19,13 @@ use crate::storage::{now_epoch, Database, StorageError};
 
 const PAGE_LIMIT: u32 = 20;
 const REQUEST_SPACING: Duration = Duration::from_millis(250);
+const NEW_THREAD_MAX_AGE_SEC: i64 = 24 * 3600;
+const NEW_THREAD_TEXT_LIMIT: usize = 3000;
+
+struct ListingItem {
+    info: ThreadInfo,
+    first_post_text: String,
+}
 
 /// Run the tracker loop until cancelled.
 pub async fn run_tracker(ctx: Arc<AppContext>, cancel: CancellationToken) {
@@ -47,7 +55,7 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
     let mut last_error: Option<String> = None;
 
     for forum in &forums {
-        let mut items: Vec<ThreadInfo> = Vec::new();
+        let mut items: Vec<ListingItem> = Vec::new();
         let mut seen: HashSet<i64> = HashSet::new();
         let mut failed: Option<String> = None;
         for page in 1..=pages {
@@ -63,7 +71,17 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
                     for thread in &threads {
                         let info = ThreadInfo::from(thread);
                         if info.thread_id > 0 && seen.insert(info.thread_id) {
-                            items.push(info);
+                            let first_post_text = thread
+                                .first_post
+                                .as_ref()
+                                .map(|post| {
+                                    clean_multiline(post.plain_text(), NEW_THREAD_TEXT_LIMIT)
+                                })
+                                .unwrap_or_default();
+                            items.push(ListingItem {
+                                info,
+                                first_post_text,
+                            });
                         }
                     }
                 }
@@ -120,10 +138,11 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
 async fn ingest_forum(
     ctx: &AppContext,
     forum: &TrackedForum,
-    items: &[ThreadInfo],
+    items: &[ListingItem],
     now: i64,
 ) -> Result<usize, StorageError> {
     let mode = forum.mode()?;
+    let watch_new = forum.watches_new();
     let subscriptions: HashMap<i64, Subscription> = ctx
         .db
         .list_subscriptions()
@@ -141,11 +160,13 @@ async fn ingest_forum(
 
     let mut tx = ctx.db.begin_immediate().await?;
     let previous = Database::load_forum_threads_tx(&mut tx, forum.forum_id).await?;
+    let has_baseline = !previous.is_empty();
     let my_position = Database::best_owned_position_tx(&mut tx, forum.forum_id).await?;
     let mut live_counter: i64 = 0;
     let mut recorded = 0usize;
 
-    for (index, info) in items.iter().enumerate() {
+    for (index, item) in items.iter().enumerate() {
+        let info = &item.info;
         let pos = i64::try_from(index.saturating_add(1)).unwrap_or(i64::MAX);
         let live_pos = if info.sticky {
             0
@@ -154,6 +175,36 @@ async fn ingest_forum(
             live_counter
         };
         let existing = previous.get(&info.thread_id);
+
+        let is_fresh_thread = existing.is_none()
+            && has_baseline
+            && watch_new
+            && info.is_open
+            && (info.post_date == 0
+                || info.post_date >= now.saturating_sub(NEW_THREAD_MAX_AGE_SEC));
+        if is_fresh_thread {
+            let forum_title = if forum.title.trim().is_empty() {
+                format!("раздел {}", forum.forum_id)
+            } else {
+                forum.title.clone()
+            };
+            let payload = EventPayload::NewThread {
+                thread_id: info.thread_id,
+                title: info.title.clone(),
+                view_url: info.view_url.clone(),
+                forum_id: forum.forum_id,
+                forum_title,
+                user_id: info.author_id,
+                username: info.author_name.clone(),
+                created_at: if info.post_date > 0 {
+                    info.post_date
+                } else {
+                    now
+                },
+                text: item.first_post_text.clone(),
+            };
+            Database::enqueue_event_tx(&mut tx, &payload, now).await?;
+        }
 
         let detected = existing.and_then(|previous_row| {
             let api_bump = info.last_bump_date;

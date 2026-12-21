@@ -21,6 +21,8 @@ pub enum Callback {
     Forums,
     /// Cycle a forum alert mode.
     CycleForumAlert(i64),
+    /// Toggle new-thread alerts for a tracked forum.
+    ToggleForumNew(i64),
     /// Remove a tracked forum.
     RemoveForum(i64),
     /// Show settings.
@@ -52,6 +54,7 @@ impl Callback {
             Self::ToggleWatch(thread_id) => format!("watch:{thread_id}"),
             Self::Forums => "forums".to_owned(),
             Self::CycleForumAlert(forum_id) => format!("fal:{forum_id}"),
+            Self::ToggleForumNew(forum_id) => format!("fnew:{forum_id}"),
             Self::RemoveForum(forum_id) => format!("fdel:{forum_id}"),
             Self::Settings => "settings".to_owned(),
             Self::Status => "status".to_owned(),
@@ -87,6 +90,7 @@ impl Callback {
             "watch" => Self::ToggleWatch(parse_id(arg)?),
             "forums" if arg.is_none() => Self::Forums,
             "fal" => Self::CycleForumAlert(parse_id(arg)?),
+            "fnew" => Self::ToggleForumNew(parse_id(arg)?),
             "fdel" => Self::RemoveForum(parse_id(arg)?),
             "settings" if arg.is_none() => Self::Settings,
             "status" if arg.is_none() => Self::Status,

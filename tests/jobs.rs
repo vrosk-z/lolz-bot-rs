@@ -523,3 +523,68 @@ async fn notifier_rate_limit_does_not_consume_retry_attempts() {
     assert_eq!(deferred[0].attempts, 0);
     assert!(deferred[0].failed_at.is_none());
 }
+
+#[tokio::test]
+async fn tracker_emits_new_thread_after_baseline_once() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.set_setting_validated(KEY_TRACK_PAGES, "1", now)
+        .await
+        .expect("pages");
+    db.add_forum(910, "Поиск исполнителей", now)
+        .await
+        .expect("forum");
+    db.set_forum_alert_new(910, true).await.expect("enable new");
+
+    let mut first = Server::new_async().await;
+    let _baseline = first
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{{"thread_id":500,"node_id":910,"title":"Old","user_id":1,"username":"a","view_url":"https://lolz.team/threads/500/","sticky":false,"discussion_open":true,"discussion_state":"visible","post_date":{now},"last_bump_date":{now},"last_post_id":1,"last_post_date":{now},"reply_count":0,"view_count":5}}]}}"#
+        ))
+        .create_async()
+        .await;
+    let ctx1 = context(&db, &first.url(), "http://127.0.0.1:9");
+    track_once(&ctx1).await.expect("baseline");
+    assert_eq!(
+        db.pending_outbox_count().await.expect("no baseline spam"),
+        0
+    );
+
+    let old_ts = now - 48 * 3600;
+    let mut second = Server::new_async().await;
+    let _fresh = second
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[
+                {{"thread_id":501,"node_id":910,"title":"Нужен бот","user_id":2,"username":"buyer","view_url":"https://lolz.team/threads/501/","sticky":false,"discussion_open":true,"discussion_state":"visible","post_date":{now},"last_bump_date":{now},"last_post_id":2,"last_post_date":{now},"reply_count":0,"view_count":1,"first_post":{{"message_plain_text":"ТЗ: бот на Rust\n[IMG] @buyer_tg"}}}},
+                {{"thread_id":502,"node_id":910,"title":"Старая всплывшая","user_id":3,"username":"old","view_url":"https://lolz.team/threads/502/","sticky":false,"discussion_open":true,"discussion_state":"visible","post_date":{old_ts},"last_bump_date":{now},"last_post_id":3,"last_post_date":{now},"reply_count":5,"view_count":50}},
+                {{"thread_id":500,"node_id":910,"title":"Old","user_id":1,"username":"a","view_url":"https://lolz.team/threads/500/","sticky":false,"discussion_open":true,"discussion_state":"visible","post_date":{now},"last_bump_date":{now},"last_post_id":1,"last_post_date":{now},"reply_count":0,"view_count":5}}
+            ]}}"#
+        ))
+        .create_async()
+        .await;
+    let ctx2 = context(&db, &second.url(), "http://127.0.0.1:9");
+    track_once(&ctx2).await.expect("new thread");
+    let due = db.due_outbox(now + 1, 10).await.expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].dedup_key, "new_thread:501");
+    let payload: EventPayload = serde_json::from_str(&due[0].payload).expect("payload");
+    match payload {
+        EventPayload::NewThread {
+            text, forum_title, ..
+        } => {
+            assert_eq!(forum_title, "Поиск исполнителей");
+            assert_eq!(text, "ТЗ: бот на Rust\n@buyer_tg");
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+
+    let ctx3 = context(&db, &second.url(), "http://127.0.0.1:9");
+    track_once(&ctx3).await.expect("repeat");
+    assert_eq!(db.pending_outbox_count().await.expect("dedup"), 1);
+}

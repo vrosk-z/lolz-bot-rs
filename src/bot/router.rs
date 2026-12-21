@@ -336,15 +336,14 @@ async fn load_subscription_views(ctx: &AppContext) -> Result<Vec<SubscriptionVie
     let subscriptions = ctx.db.list_subscriptions().await?;
     let mut views = Vec::with_capacity(subscriptions.len());
     for subscription in subscriptions {
-        let title = ctx
-            .db
-            .get_thread(subscription.thread_id)
-            .await?
-            .map(|record| record.title)
+        let record = ctx.db.get_thread(subscription.thread_id).await?;
+        let (title, view_url) = record
+            .map(|row| (row.title, row.view_url))
             .unwrap_or_default();
         views.push(SubscriptionView {
             subscription,
             title,
+            view_url,
         });
     }
     Ok(views)
@@ -358,6 +357,47 @@ async fn load_bump_views(ctx: &AppContext) -> Result<Vec<BumpThreadView>, Storag
         views.push(BumpThreadView::from_parts(row, record.as_ref()));
     }
     Ok(views)
+}
+
+async fn reply_thread_fetch_error(
+    ctx: &AppContext,
+    thread_id: i64,
+    error: crate::lolz::LolzError,
+) -> Result<(), StorageError> {
+    if matches!(error, crate::lolz::LolzError::NotFound) {
+        let forum_title = match ctx.db.get_forum(thread_id).await? {
+            Some(forum) => Some(forum.title),
+            None => ctx.lolz.get_forum(thread_id).await.ok().map(|f| f.title),
+        };
+        if let Some(title) = forum_title {
+            let label = if title.trim().is_empty() {
+                format!("раздел {thread_id}")
+            } else {
+                title.trim().to_owned()
+            };
+            reply_text(
+                ctx,
+                format!(
+                    "<code>{thread_id}</code> это ID раздела (<b>{}</b>), а не темы.\n\
+                     Уведомления о новых темах и бампах раздела настраиваются в /forums.",
+                    html_escape(&label)
+                ),
+            )
+            .await;
+            return Ok(());
+        }
+        reply_text(ctx, format!("Тема <code>{thread_id}</code> не найдена.")).await;
+        return Ok(());
+    }
+    reply_text(
+        ctx,
+        format!(
+            "Не удалось получить тему: {}",
+            html_escape(&error.to_string())
+        ),
+    )
+    .await;
+    Ok(())
 }
 
 async fn handle_thread_command(
@@ -379,14 +419,7 @@ async fn handle_thread_command(
     let dto = match ctx.lolz.get_thread(thread_id).await {
         Ok(dto) => dto,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "Не удалось получить тему: {}",
-                    html_escape(&error.to_string())
-                ),
-            )
-            .await;
+            reply_thread_fetch_error(ctx, thread_id, error).await?;
             return Ok(());
         }
     };
@@ -450,14 +483,7 @@ async fn handle_watch_command(
     let dto = match ctx.lolz.get_thread(thread_id).await {
         Ok(dto) => dto,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "Не удалось получить тему: {}",
-                    html_escape(&error.to_string())
-                ),
-            )
-            .await;
+            reply_thread_fetch_error(ctx, thread_id, error).await?;
             return Ok(());
         }
     };
@@ -595,11 +621,39 @@ async fn handle_forums_command(
             let updated = ctx.db.set_forum_alert_mode(forum_id, mode).await?;
             let text = if updated {
                 format!(
-                    "Алерты раздела <code>{forum_id}</code>: <b>{}</b>.",
+                    "Бампы раздела <code>{forum_id}</code>: <b>{}</b>.",
                     mode.label_ru()
                 )
             } else {
                 format!("Раздел <code>{forum_id}</code> не отслеживается.")
+            };
+            reply_text(ctx, text).await;
+        }
+        ForumAction::New { forum_id, enabled } => {
+            let Ok(forum_id) = forum_id.parse::<i64>() else {
+                reply_text(ctx, "ID раздела должен быть положительным числом.").await;
+                return Ok(());
+            };
+            let enabled = match enabled.trim().to_ascii_lowercase().as_str() {
+                "on" | "1" | "true" | "вкл" => true,
+                "off" | "0" | "false" | "выкл" => false,
+                _ => {
+                    reply_text(
+                        ctx,
+                        "Использование: <code>/forums new &lt;id&gt; on|off</code>",
+                    )
+                    .await;
+                    return Ok(());
+                }
+            };
+            let updated = ctx.db.set_forum_alert_new(forum_id, enabled).await?;
+            let text = if updated {
+                let label = if enabled { "вкл" } else { "выкл" };
+                format!("Новые темы раздела <code>{forum_id}</code>: <b>{label}</b>.")
+            } else {
+                format!(
+                    "Раздел <code>{forum_id}</code> не отслеживается. Сначала: <code>/forums add {forum_id}</code>"
+                )
             };
             reply_text(ctx, text).await;
         }
@@ -986,6 +1040,15 @@ async fn dispatch_callback(
             if let Some(forum) = ctx.db.get_forum(forum_id).await? {
                 let next = forum.mode().map(AlertMode::next).unwrap_or(AlertMode::Off);
                 ctx.db.set_forum_alert_mode(forum_id, next).await?;
+            }
+            let forums = ctx.db.list_forums().await?;
+            show_view(ctx, target, render_forums(&forums)).await;
+        }
+        Callback::ToggleForumNew(forum_id) => {
+            if let Some(forum) = ctx.db.get_forum(forum_id).await? {
+                ctx.db
+                    .set_forum_alert_new(forum_id, !forum.watches_new())
+                    .await?;
             }
             let forums = ctx.db.list_forums().await?;
             show_view(ctx, target, render_forums(&forums)).await;

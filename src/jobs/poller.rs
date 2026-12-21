@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::AppContext;
 use crate::domain::event::{EventPayload, ReplyPreview};
-use crate::domain::text::snippet;
+use crate::domain::text::clean_multiline;
 use crate::domain::thread::ThreadInfo;
 use crate::storage::state::{STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR};
 use crate::storage::subscriptions::Subscription;
@@ -138,7 +138,7 @@ async fn poll_subscription(
                 user_id: post.user_id,
                 username: post.username.clone(),
                 post_date: post.post_date,
-                text: snippet(post.plain_text(), 600),
+                text: clean_multiline(post.plain_text(), 1500),
             })
             .collect();
         fresh.sort_by_key(|post| post.post_id);

@@ -29,7 +29,7 @@ pub fn truncate_chars(raw: &str, max_chars: usize) -> String {
     truncated
 }
 
-/// Collapse whitespace and drop `[IMG]` placeholders for notification snippets.
+/// Collapse whitespace and drop `[IMG]` placeholders for compact previews.
 #[must_use]
 pub fn snippet(raw: &str, max_chars: usize) -> String {
     let cleaned: Vec<&str> = raw
@@ -38,6 +38,32 @@ pub fn snippet(raw: &str, max_chars: usize) -> String {
         .collect();
     let joined = cleaned.join(" ");
     truncate_chars(&joined, max_chars)
+}
+
+/// Clean post text while preserving line breaks and dropping `[IMG]` placeholders.
+#[must_use]
+pub fn clean_multiline(raw: &str, max_chars: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut blank_seen = false;
+    for line in raw.lines() {
+        let cleaned: Vec<&str> = line
+            .split_whitespace()
+            .filter(|token| !token.eq_ignore_ascii_case("[IMG]"))
+            .collect();
+        if cleaned.is_empty() {
+            if !lines.is_empty() && !blank_seen {
+                lines.push(String::new());
+                blank_seen = true;
+            }
+        } else {
+            lines.push(cleaned.join(" "));
+            blank_seen = false;
+        }
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    truncate_chars(&lines.join("\n"), max_chars)
 }
 
 /// Format a duration in seconds as compact Russian text such as `18ч 05м`.
