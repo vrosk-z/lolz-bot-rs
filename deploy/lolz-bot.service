@@ -1,35 +1,26 @@
 [Unit]
-Description=Lolzteam Telegram bot
+Description=Lolzteam Telegram bot (isolated Podman container)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=lolz-bot
-Group=lolz-bot
-WorkingDirectory=/opt/lolz-bot
-EnvironmentFile=/etc/lolz-bot/lolz-bot.env
-Environment=DB_PATH=/var/lib/lolz-bot/lolz-bot.db
-ExecStart=/opt/lolz-bot/lolz-bot serve
-Restart=on-failure
+TimeoutStartSec=60
+ExecStartPre=-/usr/bin/podman rm -f lolz-bot
+ExecStart=/usr/bin/podman run --rm --name lolz-bot \
+  --network=host \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+  --cap-drop=ALL \
+  --security-opt=no-new-privileges \
+  --memory=128m --memory-swap=192m --pids-limit=64 --cpus=0.5 \
+  --env-file /etc/lolz-bot/lolz-bot.env \
+  -e DB_PATH=/data/lolz-bot.db \
+  -v /var/lib/lolz-bot:/data:Z \
+  localhost/lolz-bot:local serve
+ExecStop=/usr/bin/podman stop -t 10 lolz-bot
+Restart=always
 RestartSec=5
-StateDirectory=lolz-bot
-StateDirectoryMode=0700
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-PrivateDevices=true
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictAddressFamilies=AF_INET AF_INET6
-RestrictNamespaces=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-CapabilityBoundingSet=
-SystemCallFilter=@system-service
-SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

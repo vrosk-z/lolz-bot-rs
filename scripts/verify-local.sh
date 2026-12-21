@@ -75,8 +75,20 @@ if command -v systemd-analyze >/dev/null 2>&1; then
         rm -rf -- "$verify_dir"
     }
     trap cleanup EXIT
-    sed -e 's#^ExecStart=.*#ExecStart=/bin/true#' -e '/^EnvironmentFile=/d' \
-        deploy/lolz-bot.service > "$verify_dir/lolz-bot.service"
+    awk '
+        /^ExecStart(Pre|Stop)?=/ {
+            skip = ($0 ~ /\\$/)
+            if ($0 ~ /^ExecStart=/) print "ExecStart=/bin/true"
+            next
+        }
+        skip {
+            skip = ($0 ~ /\\$/)
+            next
+        }
+        /^ExecStop=/ { next }
+        /^EnvironmentFile=/ { next }
+        { print }
+    ' deploy/lolz-bot.service > "$verify_dir/lolz-bot.service"
     systemd-analyze verify "$verify_dir/lolz-bot.service"
 else
     printf 'verify-local: systemd-analyze not installed, skipped\n' >&2

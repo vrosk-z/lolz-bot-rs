@@ -174,10 +174,23 @@ pause/quiet-hours behavior.
 
 ## Deployment
 
-`deploy/lolz-bot.service` is a hardened systemd unit for `/opt/lolz-bot/lolz-bot` with
-`StateDirectory=lolz-bot` and `EnvironmentFile=/etc/lolz-bot/lolz-bot.env`. The env file should
-contain `ADMIN_ID`, `TG_BOT_TOKEN`, `LOLZ_API_TOKEN` (and `HTTPS_PROXY` if the server needs one).
-`DB_PATH` is set by the unit to `/var/lib/lolz-bot/lolz-bot.db`.
+`deploy/lolz-bot.service` runs the bot inside an isolated Podman container built from `Dockerfile`:
+
+```sh
+podman build --build-arg CARGO_BUILD_JOBS=1 -t localhost/lolz-bot:local .
+install -d -m 0700 -o 10001 -g 10001 /var/lib/lolz-bot
+install -d -m 0700 /etc/lolz-bot
+# populate /etc/lolz-bot/lolz-bot.env (mode 0600) with ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN
+# and HTTP_PROXY/HTTPS_PROXY if the host routes outbound traffic through a local proxy
+podman run --rm --network=host --env-file /etc/lolz-bot/lolz-bot.env \
+  -v /var/lib/lolz-bot:/data:Z localhost/lolz-bot:local check
+install -m 0644 deploy/lolz-bot.service /etc/systemd/system/lolz-bot.service
+systemctl daemon-reload && systemctl enable --now lolz-bot.service
+```
+
+The unit uses `--network=host` (no listening ports are opened) so host-loopback proxies work
+directly, while keeping `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`,
+non-root UID `10001`, and strict memory/CPU/PID limits. `DB_PATH` is set to `/data/lolz-bot.db`.
 
 ## API reference
 
