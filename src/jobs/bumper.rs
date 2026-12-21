@@ -84,7 +84,7 @@ pub async fn bump_once(ctx: &AppContext) -> u64 {
     }
     u64::try_from(settings.bump_poll_interval_sec)
         .unwrap_or(60)
-        .clamp(30, 300)
+        .clamp(30, 3600)
 }
 
 async fn check_and_bump(
@@ -100,7 +100,8 @@ async fn check_and_bump(
                 LolzError::RateLimited { retry_after_sec } => retry_after_sec,
                 _ => None,
             };
-            let backoff = bump_error_backoff(now, 0, retry_after);
+            let attempts = u32::try_from(thread.error_attempts.max(0)).unwrap_or(0);
+            let backoff = bump_error_backoff(now, attempts, retry_after);
             ctx.db
                 .update_bump_check(thread.thread_id, Some(backoff), now, Some(&message))
                 .await?;
@@ -146,7 +147,8 @@ async fn check_and_bump(
                 LolzError::RateLimited { retry_after_sec } => *retry_after_sec,
                 _ => None,
             };
-            let backoff = bump_error_backoff(now, 0, retry_after);
+            let attempts = u32::try_from(thread.error_attempts.max(0)).unwrap_or(0);
+            let backoff = bump_error_backoff(now, attempts, retry_after);
             if matches!(
                 error,
                 LolzError::BadRequest { .. } | LolzError::Forbidden { .. }

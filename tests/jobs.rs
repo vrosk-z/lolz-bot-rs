@@ -390,3 +390,136 @@ async fn notifier_delivers_defers_when_paused_and_quiet() {
     assert_eq!(db.pending_outbox_count().await.expect("pending"), 0);
     send_mock.assert_async().await;
 }
+
+#[tokio::test]
+async fn bumper_respects_long_poll_interval_and_escalates_error_backoff() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.set_setting_validated(
+        lolz_bot::domain::settings::KEY_BUMP_POLL_INTERVAL,
+        "600",
+        now,
+    )
+    .await
+    .expect("bump interval");
+    db.add_bump_thread(400, now).await.expect("add");
+
+    let mut failing = Server::new_async().await;
+    let _fail_mock = failing
+        .mock("GET", "/threads/400")
+        .with_status(500)
+        .with_body(r#"{"errors":["boom"]}"#)
+        .create_async()
+        .await;
+    let ctx = context(&db, &failing.url(), "http://127.0.0.1:9");
+    let wait = bump_once(&ctx).await;
+    assert_eq!(wait, 600);
+    let first = db.get_bump_thread(400).await.expect("get").expect("row");
+    assert_eq!(first.error_attempts, 1);
+    let first_delay = first.next_available_at.expect("next") - now;
+    assert!((25..=35).contains(&first_delay));
+
+    db.update_bump_check(400, Some(now - 1), now, Some("err"))
+        .await
+        .expect("force due");
+    bump_once(&ctx).await;
+    let second = db.get_bump_thread(400).await.expect("get").expect("row");
+    assert_eq!(second.error_attempts, 3);
+    let second_delay = second.next_available_at.expect("next") - now;
+    assert!(
+        second_delay >= 115,
+        "expected escalated backoff, got {second_delay}"
+    );
+
+    let mut cooling = Server::new_async().await;
+    let _cool_mock = cooling
+        .mock("GET", "/threads/400")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(400, 1000, false, Some(now + 3600))
+        ))
+        .create_async()
+        .await;
+    db.update_bump_check(400, Some(now - 1), now, Some("err"))
+        .await
+        .expect("force due again");
+    let ctx_cool = context(&db, &cooling.url(), "http://127.0.0.1:9");
+    bump_once(&ctx_cool).await;
+    let reset = db.get_bump_thread(400).await.expect("get").expect("row");
+    assert_eq!(reset.error_attempts, 0);
+    assert!(reset.last_error.is_none());
+}
+
+#[tokio::test]
+async fn poller_delivers_first_reply_when_cursor_is_zero() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.upsert_subscription(205, WatchEvents::ALL, 0, 1000, now)
+        .await
+        .expect("subscribe");
+
+    let mut server = Server::new_async().await;
+    let _thread_mock = server
+        .mock("GET", "/threads/205")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(205, 1000, false, None)
+        ))
+        .create_async()
+        .await;
+    let _posts_mock = server
+        .mock("GET", "/posts")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(
+            r#"{"posts":[
+                {"post_id":60,"thread_id":205,"user_id":8,"username":"carol","post_date":1999,"message_plain_text":"first reply","is_first_post":false},
+                {"post_id":1,"thread_id":205,"user_id":7,"username":"bob","post_date":1000,"message_plain_text":"op","is_first_post":true}
+            ]}"#,
+        )
+        .create_async()
+        .await;
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    poll_once(&ctx).await.expect("poll");
+
+    let due = db.due_outbox(now + 1, 10).await.expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].dedup_key, "replies:205:60");
+    let sub = db.get_subscription(205).await.expect("get").expect("sub");
+    assert_eq!(sub.cursor_post_id, 60);
+}
+
+#[tokio::test]
+async fn notifier_rate_limit_does_not_consume_retry_attempts() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    let payload = EventPayload::ThreadBumped {
+        thread_id: 2,
+        title: "T".to_owned(),
+        view_url: "https://lolz.team/threads/2/".to_owned(),
+        forum_id: 1039,
+        user_id: 2,
+        username: "u".to_owned(),
+        bump_ts: now,
+    };
+    db.enqueue_event(&payload, now).await.expect("enqueue");
+
+    let mut server = Server::new_async().await;
+    let _mock = server
+        .mock("POST", "/botTESTTOKEN/sendMessage")
+        .with_status(429)
+        .with_body(
+            r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":3}}"#,
+        )
+        .create_async()
+        .await;
+    let ctx = context(&db, "http://127.0.0.1:9", &server.url());
+    notify_once(&ctx).await.expect("rate limited");
+
+    let deferred = db.due_outbox(now + 60, 10).await.expect("deferred");
+    assert_eq!(deferred.len(), 1);
+    assert_eq!(deferred[0].attempts, 0);
+    assert!(deferred[0].failed_at.is_none());
+}

@@ -21,13 +21,15 @@ pub struct BumpThread {
     pub last_checked_at: Option<i64>,
     /// Last bump error message.
     pub last_error: Option<String>,
+    /// Consecutive check/bump error count for exponential backoff.
+    pub error_attempts: i64,
 }
 
 impl Database {
     /// List all auto-bump threads.
     pub async fn list_bump_threads(&self) -> StorageResult<Vec<BumpThread>> {
         Ok(sqlx::query_as(
-            "SELECT thread_id, enabled, added_at, last_bump_at, next_available_at, last_checked_at, last_error FROM bump_threads ORDER BY added_at ASC, thread_id ASC",
+            "SELECT thread_id, enabled, added_at, last_bump_at, next_available_at, last_checked_at, last_error, error_attempts FROM bump_threads ORDER BY added_at ASC, thread_id ASC",
         )
         .fetch_all(self.pool())
         .await?)
@@ -36,7 +38,7 @@ impl Database {
     /// Fetch one auto-bump thread.
     pub async fn get_bump_thread(&self, thread_id: i64) -> StorageResult<Option<BumpThread>> {
         Ok(sqlx::query_as(
-            "SELECT thread_id, enabled, added_at, last_bump_at, next_available_at, last_checked_at, last_error FROM bump_threads WHERE thread_id = ?",
+            "SELECT thread_id, enabled, added_at, last_bump_at, next_available_at, last_checked_at, last_error, error_attempts FROM bump_threads WHERE thread_id = ?",
         )
         .bind(thread_id)
         .fetch_optional(self.pool())
@@ -64,7 +66,7 @@ impl Database {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Store the result of a bump-state check.
+    /// Store the result of a bump-state check and update the consecutive error count.
     pub async fn update_bump_check(
         &self,
         thread_id: i64,
@@ -73,10 +75,16 @@ impl Database {
         error: Option<&str>,
     ) -> StorageResult<()> {
         sqlx::query(
-            "UPDATE bump_threads SET next_available_at = ?, last_checked_at = ?, last_error = ? WHERE thread_id = ?",
+            "UPDATE bump_threads SET \
+               next_available_at = ?, \
+               last_checked_at = ?, \
+               last_error = ?, \
+               error_attempts = CASE WHEN ? IS NULL THEN 0 ELSE error_attempts + 1 END \
+             WHERE thread_id = ?",
         )
         .bind(next_available_at)
         .bind(checked_at)
+        .bind(error)
         .bind(error)
         .bind(thread_id)
         .execute(self.pool())
@@ -93,7 +101,7 @@ impl Database {
         now: i64,
     ) -> StorageResult<()> {
         sqlx::query(
-            "UPDATE bump_threads SET last_bump_at = ?, next_available_at = ?, last_checked_at = ?, last_error = NULL WHERE thread_id = ?",
+            "UPDATE bump_threads SET last_bump_at = ?, next_available_at = ?, last_checked_at = ?, last_error = NULL, error_attempts = 0 WHERE thread_id = ?",
         )
         .bind(bump_ts)
         .bind(next_available_at)

@@ -102,13 +102,7 @@ async fn handle_delivery_error(
             "telegram rate limited notification delivery"
         );
         ctx.db
-            .record_outbox_failure(
-                outbox_id,
-                now,
-                now.saturating_add(delay),
-                "telegram rate limited",
-                MAX_ATTEMPTS,
-            )
+            .retry_outbox_later(outbox_id, now.saturating_add(delay))
             .await?;
         return Ok(());
     }

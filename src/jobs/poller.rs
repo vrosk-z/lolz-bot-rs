@@ -130,7 +130,6 @@ async fn poll_subscription(
                 return Err(PollError::PostsFetch(error));
             }
         };
-        let baseline = subscription.cursor_post_id == 0;
         let mut fresh: Vec<ReplyPreview> = posts
             .iter()
             .filter(|post| post.post_id > subscription.cursor_post_id && !post.is_first_post)
@@ -149,23 +148,19 @@ async fn poll_subscription(
             .chain(std::iter::once(info.last_post_id))
             .max()
             .unwrap_or(0);
-        if baseline {
-            cursor_post_id = max_fetched;
-        } else {
-            if fresh.len() > MAX_DIGEST_POSTS {
-                fresh = fresh.split_off(fresh.len() - MAX_DIGEST_POSTS);
-            }
-            if !fresh.is_empty() {
-                let payload = EventPayload::NewReplies {
-                    thread_id: info.thread_id,
-                    title: info.title.clone(),
-                    view_url: info.view_url.clone(),
-                    posts: fresh,
-                };
-                ctx.db.enqueue_event(&payload, now).await?;
-            }
-            cursor_post_id = max_fetched;
+        if fresh.len() > MAX_DIGEST_POSTS {
+            fresh = fresh.split_off(fresh.len() - MAX_DIGEST_POSTS);
         }
+        if !fresh.is_empty() {
+            let payload = EventPayload::NewReplies {
+                thread_id: info.thread_id,
+                title: info.title.clone(),
+                view_url: info.view_url.clone(),
+                posts: fresh,
+            };
+            ctx.db.enqueue_event(&payload, now).await?;
+        }
+        cursor_post_id = max_fetched;
     }
 
     ctx.db

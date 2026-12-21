@@ -412,17 +412,15 @@ async fn handle_thread_command(
     Ok(())
 }
 
-async fn baseline_post_id(ctx: &AppContext, info: &ThreadInfo) -> i64 {
+async fn baseline_post_id(
+    ctx: &AppContext,
+    info: &ThreadInfo,
+) -> Result<i64, crate::lolz::LolzError> {
     if info.last_post_id > 0 {
-        return info.last_post_id;
+        return Ok(info.last_post_id);
     }
-    match ctx.lolz.get_posts(info.thread_id, 1).await {
-        Ok(posts) => posts.iter().map(|post| post.post_id).max().unwrap_or(0),
-        Err(error) => {
-            tracing::warn!(thread_id = info.thread_id, %error, "baseline posts fetch failed");
-            0
-        }
-    }
+    let posts = ctx.lolz.get_posts(info.thread_id, 1).await?;
+    Ok(posts.iter().map(|post| post.post_id).max().unwrap_or(0))
 }
 
 async fn handle_watch_command(
@@ -465,7 +463,20 @@ async fn handle_watch_command(
     };
     let info = ThreadInfo::from(&dto);
     ctx.db.upsert_thread_meta(&info, now).await?;
-    let cursor_post_id = baseline_post_id(ctx, &info).await;
+    let cursor_post_id = match baseline_post_id(ctx, &info).await {
+        Ok(id) => id,
+        Err(error) => {
+            reply_text(
+                ctx,
+                format!(
+                    "Не удалось получить стартовый пост темы: {}",
+                    html_escape(&error.to_string())
+                ),
+            )
+            .await;
+            return Ok(());
+        }
+    };
     ctx.db
         .upsert_subscription(thread_id, events, cursor_post_id, info.last_bump_date, now)
         .await?;
@@ -919,7 +930,24 @@ async fn dispatch_callback(
                     Ok(dto) => {
                         let info = ThreadInfo::from(&dto);
                         ctx.db.upsert_thread_meta(&info, now).await?;
-                        let cursor_post_id = baseline_post_id(ctx, &info).await;
+                        let cursor_post_id = match baseline_post_id(ctx, &info).await {
+                            Ok(id) => id,
+                            Err(error) => {
+                                show_view(
+                                    ctx,
+                                    target,
+                                    RenderedView::with_keyboard(
+                                        format!(
+                                            "Не удалось получить стартовый пост темы: {}",
+                                            html_escape(&error.to_string())
+                                        ),
+                                        back_keyboard(),
+                                    ),
+                                )
+                                .await;
+                                return Ok(());
+                            }
+                        };
                         ctx.db
                             .upsert_subscription(
                                 thread_id,

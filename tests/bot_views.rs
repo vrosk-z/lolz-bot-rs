@@ -283,6 +283,7 @@ fn renders_lists_and_status() {
             next_available_at: None,
             last_checked_at: None,
             last_error: None,
+            error_attempts: 0,
         },
         Some(&ThreadRecord {
             thread_id: 10,
