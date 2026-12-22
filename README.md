@@ -106,10 +106,13 @@ Pass `--env-file PATH` to override `.env` discovery.
 ### Podman and systemd
 
 ```sh
+git clone https://github.com/vrosk-z/lolz-bot-rs.git
+cd lolz-bot-rs
 podman build --build-arg CARGO_BUILD_JOBS=1 -t localhost/lolz-bot:local .
 install -d -m 0700 -o 10001 -g 10001 /var/lib/lolz-bot
 install -d -m 0700 /etc/lolz-bot
-# populate /etc/lolz-bot/lolz-bot.env (mode 0600)
+cp .env.example /etc/lolz-bot/lolz-bot.env && chmod 600 /etc/lolz-bot/lolz-bot.env
+# set ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN in /etc/lolz-bot/lolz-bot.env
 podman run --rm --network=host --env-file /etc/lolz-bot/lolz-bot.env \
   -v /var/lib/lolz-bot:/data:Z localhost/lolz-bot:local check
 install -m 0644 deploy/lolz-bot.service /etc/systemd/system/lolz-bot.service
