@@ -16,27 +16,6 @@ The Lolzteam API token needs the `read` and `post` scopes.
 
 ## Architecture
 
-```text
-Telegram (long polling)        Lolzteam API
-        |                               ^
-        v                               |
-  bot/router.rs  -----------------------+
-        |                               |
-        v                               |
-  +-------------------------------------+----+
-  |  jobs/                                   |
-  |    tracker.rs   listings -> events       |
-  |    poller.rs    subscriptions -> events  |
-  |    bumper.rs    bump.next_available_time |
-  |    notifier.rs  outbox -> Telegram       |
-  +------------------------------------------+
-        |                 ^
-        v                 |
-  storage/ (SQLite, WAL, single connection, BEGIN IMMEDIATE)
-        |
-  domain/ (pure rules: bump policy, URL parser, settings, event keys, callbacks)
-```
-
 | Module | Responsibility |
 | --- | --- |
 | `domain/` | Pure types and rules with no I/O: thread refs, bump rules, watch events, quiet hours, settings validation, event payloads and dedup keys, callbacks. |
