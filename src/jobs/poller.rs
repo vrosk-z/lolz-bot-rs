@@ -9,23 +9,36 @@ use crate::context::AppContext;
 use crate::domain::event::{EventPayload, ReplyPreview};
 use crate::domain::text::clean_multiline;
 use crate::domain::thread::ThreadInfo;
+use crate::lolz::LolzError;
 use crate::storage::state::{STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR};
 use crate::storage::subscriptions::Subscription;
-use crate::storage::{now_epoch, StorageError};
+use crate::storage::{now_epoch, Database, StorageError};
 
 const POSTS_LIMIT: u32 = 20;
 const MAX_DIGEST_POSTS: usize = 10;
 const REQUEST_SPACING: Duration = Duration::from_millis(250);
+const MAX_RATE_LIMIT_WAIT_SEC: i64 = 3600;
 
 /// Failure of one subscription poll.
 #[derive(Debug, thiserror::Error)]
 enum PollError {
     #[error("thread fetch failed: {0}")]
-    ThreadFetch(crate::lolz::LolzError),
+    ThreadFetch(LolzError),
     #[error("posts fetch failed: {0}")]
-    PostsFetch(crate::lolz::LolzError),
+    PostsFetch(LolzError),
     #[error(transparent)]
     Storage(#[from] StorageError),
+}
+
+impl PollError {
+    fn rate_limit_wait(&self) -> Option<i64> {
+        let retry_after = match self {
+            Self::ThreadFetch(LolzError::RateLimited { retry_after_sec })
+            | Self::PostsFetch(LolzError::RateLimited { retry_after_sec }) => *retry_after_sec,
+            _ => None,
+        };
+        Some(retry_after.unwrap_or(1).clamp(1, MAX_RATE_LIMIT_WAIT_SEC))
+    }
 }
 
 /// Run the subscription poller until cancelled.
@@ -61,6 +74,15 @@ pub async fn poll_once(ctx: &AppContext) -> Result<(), StorageError> {
                 let message = format!("thread {}: {error}", subscription.thread_id);
                 tracing::warn!(%message, "subscription poll failed");
                 last_error = Some(message);
+                if let Some(wait) = error.rate_limit_wait() {
+                    let resume_at = now.saturating_add(wait);
+                    for pending in due.iter().skip(index) {
+                        ctx.db
+                            .mark_subscription_polled(pending.thread_id, resume_at)
+                            .await?;
+                    }
+                    break;
+                }
             }
         }
         if index.saturating_add(1) < total {
@@ -95,14 +117,14 @@ async fn poll_subscription(
         }
     };
     let info = ThreadInfo::from(&dto);
-    ctx.db.upsert_thread_meta(&info, now).await?;
 
     let events = subscription.events();
     let mut cursor_post_id = subscription.cursor_post_id;
     let mut cursor_bump_ts = subscription.cursor_bump_ts;
+    let mut pending: Vec<EventPayload> = Vec::new();
 
     if events.bumps && info.last_bump_date > subscription.cursor_bump_ts {
-        let payload = EventPayload::ThreadBumped {
+        pending.push(EventPayload::ThreadBumped {
             thread_id: info.thread_id,
             title: info.title.clone(),
             view_url: info.view_url.clone(),
@@ -110,8 +132,7 @@ async fn poll_subscription(
             user_id: info.author_id,
             username: info.author_name.clone(),
             bump_ts: info.last_bump_date,
-        };
-        ctx.db.enqueue_event(&payload, now).await?;
+        });
         cursor_bump_ts = info.last_bump_date;
     }
 
@@ -152,19 +173,29 @@ async fn poll_subscription(
             fresh = fresh.split_off(fresh.len() - MAX_DIGEST_POSTS);
         }
         if !fresh.is_empty() {
-            let payload = EventPayload::NewReplies {
+            pending.push(EventPayload::NewReplies {
                 thread_id: info.thread_id,
                 title: info.title.clone(),
                 view_url: info.view_url.clone(),
                 posts: fresh,
-            };
-            ctx.db.enqueue_event(&payload, now).await?;
+            });
         }
         cursor_post_id = max_fetched;
     }
 
-    ctx.db
-        .update_subscription_cursors(subscription.thread_id, cursor_post_id, cursor_bump_ts, now)
-        .await?;
+    let mut tx = ctx.db.begin_immediate().await?;
+    Database::upsert_thread_meta_tx(&mut tx, &info, now).await?;
+    for payload in &pending {
+        Database::enqueue_event_tx(&mut tx, payload, now).await?;
+    }
+    Database::update_subscription_cursors_tx(
+        &mut tx,
+        subscription.thread_id,
+        cursor_post_id,
+        cursor_bump_ts,
+        now,
+    )
+    .await?;
+    tx.commit().await.map_err(StorageError::from)?;
     Ok(())
 }

@@ -12,10 +12,15 @@ use crate::domain::thread::ThreadInfo;
 use crate::lolz::LolzError;
 use crate::storage::bump_threads::BumpThread;
 use crate::storage::state::STATE_LAST_BUMP_ERROR;
-use crate::storage::{now_epoch, StorageError};
+use crate::storage::{now_epoch, Database, StorageError};
 
 const REQUEST_SPACING: Duration = Duration::from_millis(250);
 const UNKNOWN_STATE_BACKOFF_SEC: i64 = 300;
+
+enum BumpCheck {
+    Continue,
+    RateLimited,
+}
 
 /// Manual bump failure.
 #[derive(Debug, thiserror::Error)]
@@ -77,8 +82,15 @@ pub async fn bump_once(ctx: &AppContext) -> u64 {
         {
             continue;
         }
-        if let Err(error) = check_and_bump(ctx, &thread, now).await {
-            tracing::warn!(thread_id = thread.thread_id, %error, "bump check failed");
+        let step = match check_and_bump(ctx, &thread, now).await {
+            Ok(step) => step,
+            Err(error) => {
+                tracing::warn!(thread_id = thread.thread_id, %error, "bump check failed");
+                BumpCheck::Continue
+            }
+        };
+        if matches!(step, BumpCheck::RateLimited) {
+            break;
         }
         tokio::time::sleep(REQUEST_SPACING).await;
     }
@@ -91,7 +103,7 @@ async fn check_and_bump(
     ctx: &AppContext,
     thread: &BumpThread,
     now: i64,
-) -> Result<(), StorageError> {
+) -> Result<BumpCheck, StorageError> {
     let dto = match ctx.lolz.get_thread(thread.thread_id).await {
         Ok(dto) => dto,
         Err(error) => {
@@ -108,7 +120,10 @@ async fn check_and_bump(
             ctx.db
                 .set_state(STATE_LAST_BUMP_ERROR, &message, now)
                 .await?;
-            return Ok(());
+            if matches!(error, LolzError::RateLimited { .. }) {
+                return Ok(BumpCheck::RateLimited);
+            }
+            return Ok(BumpCheck::Continue);
         }
     };
     let info = ThreadInfo::from(&dto);
@@ -127,15 +142,15 @@ async fn check_and_bump(
         ctx.db
             .update_bump_check(thread.thread_id, Some(next_check), now, error)
             .await?;
-        return Ok(());
+        return Ok(BumpCheck::Continue);
     }
 
     match ctx.lolz.bump_thread(thread.thread_id).await {
         Ok(_) => {
-            let payload = execute_bump_success(ctx, thread.thread_id, info, now).await?;
-            ctx.db.enqueue_event(&payload, now).await?;
+            execute_bump_success(ctx, thread.thread_id, info, now).await?;
             ctx.db.clear_state(STATE_LAST_BUMP_ERROR, now).await?;
             tracing::info!(thread_id = thread.thread_id, "auto-bumped thread");
+            Ok(BumpCheck::Continue)
         }
         Err(error) => {
             let message = error.to_string();
@@ -149,6 +164,7 @@ async fn check_and_bump(
             };
             let attempts = u32::try_from(thread.error_attempts.max(0)).unwrap_or(0);
             let backoff = bump_error_backoff(now, attempts, retry_after);
+            let rate_limited = matches!(error, LolzError::RateLimited { .. });
             if matches!(
                 error,
                 LolzError::BadRequest { .. } | LolzError::Forbidden { .. }
@@ -163,15 +179,19 @@ async fn check_and_bump(
                     ctx.db
                         .update_bump_check(thread.thread_id, Some(next), now, Some(&message))
                         .await?;
-                    return Ok(());
+                    return Ok(BumpCheck::Continue);
                 }
             }
             ctx.db
                 .update_bump_check(thread.thread_id, Some(backoff), now, Some(&message))
                 .await?;
+            if rate_limited {
+                Ok(BumpCheck::RateLimited)
+            } else {
+                Ok(BumpCheck::Continue)
+            }
         }
     }
-    Ok(())
 }
 
 async fn execute_bump_success(
@@ -180,28 +200,25 @@ async fn execute_bump_success(
     previous: ThreadInfo,
     now: i64,
 ) -> Result<EventPayload, StorageError> {
-    let (bump_ts, next_available_at, info) = match ctx.lolz.get_thread(thread_id).await {
-        Ok(dto) => {
-            let fresh = ThreadInfo::from(&dto);
-            ctx.db.upsert_thread_meta(&fresh, now).await?;
-            (
-                fresh.last_bump_date.max(now),
-                fresh.bump_next_available,
-                fresh,
-            )
-        }
+    let fresh = match ctx.lolz.get_thread(thread_id).await {
+        Ok(dto) => Some(ThreadInfo::from(&dto)),
         Err(error) => {
             tracing::warn!(thread_id, %error, "post-bump refresh failed; using local state");
-            (now, None, previous)
+            None
         }
+    };
+    let (bump_ts, next_available_at, info) = match &fresh {
+        Some(info) => (
+            info.last_bump_date.max(now),
+            info.bump_next_available,
+            info.clone(),
+        ),
+        None => (now, None, previous),
     };
     let cached = ctx.db.get_thread(thread_id).await?;
     let pos = cached.as_ref().and_then(|row| row.pos);
     let live_pos = cached.as_ref().and_then(|row| row.live_pos);
-    ctx.db
-        .record_bump_success(thread_id, bump_ts, next_available_at, now)
-        .await?;
-    Ok(EventPayload::OwnBump {
+    let payload = EventPayload::OwnBump {
         thread_id,
         title: info.title,
         view_url: info.view_url,
@@ -210,7 +227,15 @@ async fn execute_bump_success(
         pos,
         live_pos,
         next_available_at,
-    })
+    };
+    let mut tx = ctx.db.begin_immediate().await?;
+    if let Some(fresh) = &fresh {
+        Database::upsert_thread_meta_tx(&mut tx, fresh, now).await?;
+    }
+    Database::record_bump_success_tx(&mut tx, thread_id, bump_ts, next_available_at, now).await?;
+    Database::enqueue_event_tx(&mut tx, &payload, now).await?;
+    tx.commit().await?;
+    Ok(payload)
 }
 
 /// Execute a user-confirmed manual bump.
@@ -233,7 +258,6 @@ pub async fn manual_bump(
     match ctx.lolz.bump_thread(thread_id).await {
         Ok(_) => {
             let payload = execute_bump_success(ctx, thread_id, info, now).await?;
-            ctx.db.enqueue_event(&payload, now).await?;
             ctx.db.clear_state(STATE_LAST_BUMP_ERROR, now).await?;
             Ok(ManualBumpOutcome::Bumped { payload })
         }

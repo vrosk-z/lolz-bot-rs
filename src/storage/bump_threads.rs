@@ -92,9 +92,9 @@ impl Database {
         Ok(())
     }
 
-    /// Record a successful bump.
-    pub async fn record_bump_success(
-        &self,
+    /// Record a successful bump inside a transaction.
+    pub async fn record_bump_success_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         thread_id: i64,
         bump_ts: i64,
         next_available_at: Option<i64>,
@@ -107,8 +107,22 @@ impl Database {
         .bind(next_available_at)
         .bind(now)
         .bind(thread_id)
-        .execute(self.pool())
+        .execute(&mut **tx)
         .await?;
+        Ok(())
+    }
+
+    /// Record a successful bump.
+    pub async fn record_bump_success(
+        &self,
+        thread_id: i64,
+        bump_ts: i64,
+        next_available_at: Option<i64>,
+        now: i64,
+    ) -> StorageResult<()> {
+        let mut tx = self.begin_immediate().await?;
+        Self::record_bump_success_tx(&mut tx, thread_id, bump_ts, next_available_at, now).await?;
+        tx.commit().await?;
         Ok(())
     }
 

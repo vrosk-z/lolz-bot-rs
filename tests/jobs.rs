@@ -588,3 +588,131 @@ async fn tracker_emits_new_thread_after_baseline_once() {
     track_once(&ctx3).await.expect("repeat");
     assert_eq!(db.pending_outbox_count().await.expect("dedup"), 1);
 }
+
+#[tokio::test]
+async fn poller_rate_limit_defers_due_subscriptions_and_stops() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.upsert_subscription(700, WatchEvents::ALL, 10, 1000, now)
+        .await
+        .expect("sub 700");
+    db.upsert_subscription(701, WatchEvents::ALL, 10, 1000, now)
+        .await
+        .expect("sub 701");
+
+    let mut server = Server::new_async().await;
+    let limited = server
+        .mock("GET", "/threads/700")
+        .with_status(429)
+        .with_header("retry-after", "7")
+        .with_body(r#"{"errors":["slow down"]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let skipped = server
+        .mock("GET", "/threads/701")
+        .with_status(200)
+        .with_body(r#"{"thread":{}}"#)
+        .expect(0)
+        .create_async()
+        .await;
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    poll_once(&ctx).await.expect("poll");
+
+    limited.assert_async().await;
+    skipped.assert_async().await;
+    for thread_id in [700, 701] {
+        let sub = db
+            .get_subscription(thread_id)
+            .await
+            .expect("get")
+            .expect("sub");
+        assert!(sub.last_polled_at.expect("polled") >= now + 7);
+    }
+    let error = db
+        .get_state(lolz_bot::storage::state::STATE_LAST_POLL_ERROR)
+        .await
+        .expect("state")
+        .expect("error state");
+    assert!(error.contains("rate limited"), "unexpected error: {error}");
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 0);
+}
+
+#[tokio::test]
+async fn bumper_rate_limit_backs_off_and_stops_cycle() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.add_bump_thread(710, now).await.expect("add 710");
+    db.add_bump_thread(711, now).await.expect("add 711");
+
+    let mut server = Server::new_async().await;
+    let limited = server
+        .mock("GET", "/threads/710")
+        .with_status(429)
+        .with_header("retry-after", "5")
+        .with_body(r#"{"errors":["slow down"]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let skipped = server
+        .mock("GET", "/threads/711")
+        .with_status(200)
+        .with_body(r#"{"thread":{}}"#)
+        .expect(0)
+        .create_async()
+        .await;
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    bump_once(&ctx).await;
+
+    limited.assert_async().await;
+    skipped.assert_async().await;
+    let row = db.get_bump_thread(710).await.expect("get").expect("row");
+    assert!(row.next_available_at.expect("backoff") >= now + 5);
+    assert!(row.last_error.is_some());
+}
+
+#[tokio::test]
+async fn tracker_rate_limit_stops_forum_cycle() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.set_setting_validated(KEY_TRACK_PAGES, "1", now)
+        .await
+        .expect("pages");
+    db.add_forum(1039, "First", now).await.expect("forum 1");
+    db.add_forum(1040, "Second", now).await.expect("forum 2");
+
+    let mut server = Server::new_async().await;
+    let limited = server
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("forum_id".into(), "1039".into()),
+            mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            mockito::Matcher::UrlEncoded("limit".into(), "20".into()),
+        ]))
+        .with_status(429)
+        .with_header("retry-after", "9")
+        .with_body(r#"{"errors":["slow down"]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let skipped = server
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::UrlEncoded(
+            "forum_id".into(),
+            "1040".into(),
+        ))
+        .expect(0)
+        .create_async()
+        .await;
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    track_once(&ctx).await.expect("track");
+
+    limited.assert_async().await;
+    skipped.assert_async().await;
+    let error = db
+        .get_state(lolz_bot::storage::state::STATE_LAST_TRACK_ERROR)
+        .await
+        .expect("state")
+        .expect("error state");
+    assert!(error.contains("rate limited"), "unexpected error: {error}");
+}

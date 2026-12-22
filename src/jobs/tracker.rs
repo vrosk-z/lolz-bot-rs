@@ -11,6 +11,7 @@ use crate::domain::event::EventPayload;
 use crate::domain::settings::AlertMode;
 use crate::domain::text::clean_multiline;
 use crate::domain::thread::ThreadInfo;
+use crate::lolz::LolzError;
 use crate::storage::forums::TrackedForum;
 use crate::storage::state::{STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR};
 use crate::storage::subscriptions::Subscription;
@@ -57,7 +58,7 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
     for forum in &forums {
         let mut items: Vec<ListingItem> = Vec::new();
         let mut seen: HashSet<i64> = HashSet::new();
-        let mut failed: Option<String> = None;
+        let mut failed: Option<(String, bool)> = None;
         for page in 1..=pages {
             match ctx
                 .lolz
@@ -86,7 +87,8 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
                     }
                 }
                 Err(error) => {
-                    failed = Some(format!("forum {}: {error}", forum.forum_id));
+                    let rate_limited = matches!(error, LolzError::RateLimited { .. });
+                    failed = Some((format!("forum {}: {error}", forum.forum_id), rate_limited));
                     break;
                 }
             }
@@ -94,12 +96,15 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
                 tokio::time::sleep(REQUEST_SPACING).await;
             }
         }
-        if let Some(error) = failed {
+        if let Some((error, rate_limited)) = failed {
             tracing::warn!(%error, "forum listing fetch failed");
             ctx.db
                 .set_state(STATE_LAST_TRACK_ERROR, &error, now)
                 .await?;
             last_error = Some(error);
+            if rate_limited {
+                break;
+            }
             continue;
         }
         if items.is_empty() {

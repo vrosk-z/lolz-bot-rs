@@ -109,9 +109,9 @@ impl Database {
         .await?)
     }
 
-    /// Update cursors and last poll timestamp after a successful poll.
-    pub async fn update_subscription_cursors(
-        &self,
+    /// Update cursors and last poll timestamp inside a transaction.
+    pub async fn update_subscription_cursors_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         thread_id: i64,
         cursor_post_id: i64,
         cursor_bump_ts: i64,
@@ -124,8 +124,29 @@ impl Database {
         .bind(cursor_bump_ts)
         .bind(polled_at)
         .bind(thread_id)
-        .execute(self.pool())
+        .execute(&mut **tx)
         .await?;
+        Ok(())
+    }
+
+    /// Update cursors and last poll timestamp after a successful poll.
+    pub async fn update_subscription_cursors(
+        &self,
+        thread_id: i64,
+        cursor_post_id: i64,
+        cursor_bump_ts: i64,
+        polled_at: i64,
+    ) -> StorageResult<()> {
+        let mut tx = self.begin_immediate().await?;
+        Self::update_subscription_cursors_tx(
+            &mut tx,
+            thread_id,
+            cursor_post_id,
+            cursor_bump_ts,
+            polled_at,
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
