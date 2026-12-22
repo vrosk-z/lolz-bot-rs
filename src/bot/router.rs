@@ -217,7 +217,12 @@ fn parse_ref(raw: &str) -> Result<i64, String> {
         .map(|id| id.get())
         .map_err(|error| match error {
             ThreadRefError::Empty => "пустая ссылка".to_owned(),
-            _ => format!("{error}"),
+            ThreadRefError::InvalidUrl => "это не ссылка на тему и не числовой ID".to_owned(),
+            ThreadRefError::UnsupportedHost => {
+                "ссылка должна вести на lolz.team, lolz.live или lolz.guru".to_owned()
+            }
+            ThreadRefError::InvalidPath => "в ссылке нет пути /threads/<id>".to_owned(),
+            ThreadRefError::InvalidId => "ID темы должен быть положительным числом".to_owned(),
         })
 }
 

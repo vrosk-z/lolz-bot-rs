@@ -42,7 +42,7 @@ impl AlertMode {
             "off" => Ok(Self::Off),
             "above" => Ok(Self::Above),
             "all" => Ok(Self::All),
-            _ => Err(SettingsValueError("alert mode must be off, above, or all")),
+            _ => Err(SettingsValueError("режим алертов: off, above или all")),
         }
     }
 
@@ -100,11 +100,13 @@ impl QuietHours {
         }
         let (start, end) = trimmed
             .split_once('-')
-            .ok_or(SettingsValueError("quiet hours must be off or HH:MM-HH:MM"))?;
+            .ok_or(SettingsValueError("тихие часы: off или HH:MM-HH:MM"))?;
         let start_min = parse_hhmm(start)?;
         let end_min = parse_hhmm(end)?;
         if start_min == end_min {
-            return Err(SettingsValueError("quiet hours start and end must differ"));
+            return Err(SettingsValueError(
+                "начало и конец тихих часов должны отличаться",
+            ));
         }
         Ok(Some(Self { start_min, end_min }))
     }
@@ -147,22 +149,22 @@ fn parse_hhmm(raw: &str) -> Result<u16, SettingsValueError> {
     let (hours, minutes) = raw
         .trim()
         .split_once(':')
-        .ok_or(SettingsValueError("time must be HH:MM"))?;
+        .ok_or(SettingsValueError("время должно быть в формате HH:MM"))?;
     if hours.is_empty()
         || minutes.is_empty()
         || !hours.chars().all(|ch| ch.is_ascii_digit())
         || !minutes.chars().all(|ch| ch.is_ascii_digit())
     {
-        return Err(SettingsValueError("time must be HH:MM"));
+        return Err(SettingsValueError("время должно быть в формате HH:MM"));
     }
     let hours = hours
         .parse::<u16>()
-        .map_err(|_| SettingsValueError("time must be HH:MM"))?;
+        .map_err(|_| SettingsValueError("время должно быть в формате HH:MM"))?;
     let minutes = minutes
         .parse::<u16>()
-        .map_err(|_| SettingsValueError("time must be HH:MM"))?;
+        .map_err(|_| SettingsValueError("время должно быть в формате HH:MM"))?;
     if hours > 23 || minutes > 59 {
-        return Err(SettingsValueError("time is out of range"));
+        return Err(SettingsValueError("время вне диапазона"));
     }
     Ok(hours * 60 + minutes)
 }
@@ -186,21 +188,22 @@ fn parse_range(
 /// Validate and normalize a user-supplied setting value.
 pub fn normalize_setting(key: &str, raw: &str) -> Result<String, SettingsValueError> {
     match key {
-        KEY_SUB_POLL_INTERVAL => {
-            parse_range(raw, 60, 3600, "interval must be 60..3600 seconds").map(|v| v.to_string())
+        KEY_SUB_POLL_INTERVAL => parse_range(raw, 60, 3600, "интервал должен быть 60..3600 секунд")
+            .map(|v| v.to_string()),
+        KEY_TRACK_INTERVAL => parse_range(raw, 60, 3600, "интервал должен быть 60..3600 секунд")
+            .map(|v| v.to_string()),
+        KEY_TRACK_PAGES => {
+            parse_range(raw, 1, 5, "страниц должно быть от 1 до 5").map(|v| v.to_string())
         }
-        KEY_TRACK_INTERVAL => {
-            parse_range(raw, 60, 3600, "interval must be 60..3600 seconds").map(|v| v.to_string())
-        }
-        KEY_TRACK_PAGES => parse_range(raw, 1, 5, "pages must be 1..5").map(|v| v.to_string()),
         KEY_BUMP_POLL_INTERVAL => {
-            parse_range(raw, 30, 3600, "interval must be 30..3600 seconds").map(|v| v.to_string())
+            parse_range(raw, 30, 3600, "интервал должен быть 30..3600 секунд")
+                .map(|v| v.to_string())
         }
         KEY_QUIET_HOURS => {
             let parsed = QuietHours::parse(raw)?;
             Ok(parsed.map_or_else(|| "off".to_owned(), QuietHours::format))
         }
-        _ => Err(SettingsValueError("unknown setting key")),
+        _ => Err(SettingsValueError("неизвестный параметр")),
     }
 }
 
@@ -209,7 +212,7 @@ pub fn parse_watch_events_or_all(raw: Option<&str>) -> Result<WatchEvents, Setti
     match raw {
         None => Ok(WatchEvents::ALL),
         Some(value) => WatchEvents::parse(value).map_err(|_| {
-            SettingsValueError("events must be all, replies, bumps, or a combination")
+            SettingsValueError("события: all, replies, bumps или их комбинация через запятую")
         }),
     }
 }

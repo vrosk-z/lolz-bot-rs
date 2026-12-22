@@ -7,7 +7,8 @@ use lolz_bot::domain::settings::{
 };
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::text::{
-    format_duration_ru, guess_cooldown_label, html_escape, snippet, truncate_chars,
+    format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape, snippet,
+    truncate_chars,
 };
 use lolz_bot::domain::thread_ref::{canonical_thread_url, parse_thread_ref, ThreadRefError};
 use lolz_bot::domain::ThreadId;
@@ -288,6 +289,10 @@ fn event_payloads_round_trip_json() {
 #[test]
 fn text_helpers_handle_unicode_and_html() {
     assert_eq!(html_escape("a<b>&c"), "a&lt;b&gt;&amp;c");
+    assert_eq!(
+        html_attr_escape("https://x.test/a\"b&c<d>"),
+        "https://x.test/a&quot;b&amp;c&lt;d&gt;"
+    );
     assert_eq!(truncate_chars("abcdef", 4), "abc…");
     assert_eq!(truncate_chars("abc", 3), "abc");
     assert_eq!(truncate_chars("привет", 3), "пр…");

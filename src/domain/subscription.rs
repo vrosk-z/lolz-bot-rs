@@ -66,5 +66,5 @@ impl WatchEvents {
 
 /// Invalid subscription event selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("events must be all, replies, bumps, or a comma-separated combination")]
+#[error("события: all, replies, bumps или их комбинация через запятую")]
 pub struct WatchEventsError;

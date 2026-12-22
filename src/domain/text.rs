@@ -15,6 +15,22 @@ pub fn html_escape(raw: &str) -> String {
     escaped
 }
 
+/// Escape a value placed inside a double-quoted HTML attribute.
+#[must_use]
+pub fn html_attr_escape(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 /// Truncate by character count, appending an ellipsis when shortened.
 #[must_use]
 pub fn truncate_chars(raw: &str, max_chars: usize) -> String {

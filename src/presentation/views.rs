@@ -6,7 +6,9 @@ use crate::domain::callback::Callback;
 use crate::domain::event::EventPayload;
 use crate::domain::settings::QuietHours;
 use crate::domain::subscription::WatchEvents;
-use crate::domain::text::{format_duration_ru, guess_cooldown_label, html_escape, truncate_chars};
+use crate::domain::text::{
+    format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape, truncate_chars,
+};
 use crate::domain::thread::ThreadInfo;
 use crate::storage::analytics::{RecentBump, TopBumper};
 use crate::storage::bump_threads::BumpThread;
@@ -160,7 +162,7 @@ fn title_link(title: &str, url: &str) -> String {
     if trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://") {
         format!(
             "<a href=\"{}\"><b>{escaped}</b></a>",
-            html_escape(trimmed_url)
+            html_attr_escape(trimmed_url)
         )
     } else {
         format!("<b>{escaped}</b>")
