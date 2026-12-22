@@ -1,6 +1,6 @@
 # lolz-bot-rs
 
-Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, single process, one SQLite file. Uses Telegram Bot API 10.5 Rich Messages (tables, collapsible quotes, styled inline buttons) with runtime RU/EN switching.
+Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, single process, one SQLite file. Uses Telegram Bot API 10.5 Rich Messages (tables, collapsible quotes, colored buttons) with RU/EN switching.
 
 ## Features
 
@@ -8,8 +8,8 @@ Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, s
 - **Thread subscriptions**: `/watch <url|id> [all|replies|bumps]` starts from the current thread state without replaying history.
 - **Forum tracker and analytics**: `/forums add <id>` logs bumps and tracks positions (`/top`, `/bumps`). First poll per forum is a silent baseline.
 - **Competitor and new-thread alerts**: `/forums alert <id> off|above|all` for bumps; `/forums new <id> on|off` for new open threads created within 24h. Widening `track_pages` baselines newly included pages silently.
-- **Transactional outbox**: state updates and events commit together in `BEGIN IMMEDIATE` transactions with deterministic dedup keys, quiet hours (MSK), global pause, HTTP 429 retry delays, and daily pruning (30d outbox/cache, 90d bump history).
-- **Rich UI and i18n**: tables for panels and analytics, `<details>` for long posts and reply digests, semantic button styles (`primary`, `success`, `danger`), and RU/EN toggle (`/lang [ru|en]`, menu button, localized Telegram command menus).
+- **Transactional outbox**: state updates and events commit together in `BEGIN IMMEDIATE` transactions with dedup keys, quiet hours (MSK), global pause, HTTP 429 retry delays, and daily pruning (30d outbox/cache, 90d bump history).
+- **UI and i18n**: tables for panels and analytics, `<details>` for long posts and reply digests, colored buttons (`primary`, `success`, `danger`), and RU/EN toggle (`/lang [ru|en]`, menu button, localized Telegram command menus).
 
 Access is restricted to `ADMIN_ID` in a private chat. The Lolzteam token requires `read` and `post` scopes ([account/api](https://lolz.live/account/api)).
 
