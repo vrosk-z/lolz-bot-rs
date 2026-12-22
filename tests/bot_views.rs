@@ -6,8 +6,9 @@ use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::thread::ThreadInfo;
 use lolz_bot::presentation::views::{
     render_bump_confirm, render_bump_list, render_event, render_forums, render_help, render_menu,
-    render_positions, render_recent_bumps, render_status, render_subscriptions, render_thread_card,
-    render_top, BumpThreadView, MenuData, StatusData, SubscriptionView, ThreadCard,
+    render_onboarding, render_positions, render_recent_bumps, render_settings, render_status,
+    render_subscriptions, render_thread_card, render_token_help, render_top, BumpThreadView,
+    MenuData, StatusData, SubscriptionView, ThreadCard,
 };
 use lolz_bot::storage::analytics::{RecentBump, TopBumper};
 use lolz_bot::storage::bump_threads::BumpThread;
@@ -19,7 +20,7 @@ use lolz_bot::storage::threads::ThreadRecord;
 #[test]
 fn parses_slash_commands() {
     assert_eq!(parse_command("/menu"), Some(Command::Menu));
-    assert_eq!(parse_command("/start@some_bot"), Some(Command::Menu));
+    assert_eq!(parse_command("/start@some_bot"), Some(Command::Start));
     assert_eq!(parse_command("/status"), Some(Command::Status));
     assert_eq!(parse_command("/lang"), Some(Command::Lang(None)));
     assert_eq!(
@@ -453,4 +454,24 @@ fn escaped_html_heavy_events_stay_within_rich_message_limit() {
     let view = render_event(&payload, Lang::Ru);
     assert!(view.text.encode_utf16().count() <= 32_768);
     assert!(view.text.contains("…"));
+}
+
+#[test]
+fn onboarding_and_token_help_views_render_expected_controls() {
+    let onboarding = render_onboarding();
+    assert!(onboarding.text.contains("LOLZ_API_TOKEN"));
+    assert!(onboarding.text.contains("lolz.live/account/api"));
+    let kb = onboarding.keyboard.expect("onboarding keyboard");
+    assert_eq!(kb.inline_keyboard[0][0].text, "Русский");
+    assert_eq!(kb.inline_keyboard[0][1].text, "English");
+
+    let ru = render_token_help(Lang::Ru);
+    assert!(ru.text.contains("lolz-bot check"));
+    let en = render_token_help(Lang::En);
+    assert!(en.text.contains("not stored in SQLite"));
+    let settings = render_settings(&RuntimeSettings::default());
+    let skb = settings.keyboard.expect("settings keyboard");
+    assert!(skb.inline_keyboard[0]
+        .iter()
+        .any(|btn| btn.callback_data.as_deref() == Some("tokhelp")));
 }

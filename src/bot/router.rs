@@ -12,7 +12,7 @@ use crate::context::AppContext;
 use crate::domain::bump::is_bump_due;
 use crate::domain::callback::Callback;
 use crate::domain::i18n::Lang;
-use crate::domain::settings::{parse_watch_events_or_all, AlertMode};
+use crate::domain::settings::{parse_watch_events_or_all, AlertMode, KEY_LANG};
 use crate::domain::subscription::WatchEvents;
 use crate::domain::text::{html_escape, truncate_chars};
 use crate::domain::thread::ThreadInfo;
@@ -21,9 +21,9 @@ use crate::jobs::bumper::{manual_bump, ManualBumpOutcome};
 use crate::presentation::time::fmt_datetime_msk;
 use crate::presentation::views::{
     render_bump_confirm, render_bump_list, render_forums, render_help, render_menu,
-    render_positions, render_recent_bumps, render_settings, render_status, render_subscriptions,
-    render_thread_card, render_top, BumpThreadView, MenuData, RenderedView, StatusData,
-    SubscriptionView, ThreadCard,
+    render_onboarding, render_positions, render_recent_bumps, render_settings, render_status,
+    render_subscriptions, render_thread_card, render_token_help, render_top, BumpThreadView,
+    MenuData, RenderedView, StatusData, SubscriptionView, ThreadCard,
 };
 use crate::storage::state::{
     STATE_LAST_BUMP_ERROR, STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR, STATE_LAST_TRACK_AT,
@@ -206,6 +206,14 @@ async fn dispatch_command(
 ) -> Result<(), StorageError> {
     let now = now_epoch();
     match command {
+        Command::Start => {
+            if ctx.db.get_setting(KEY_LANG).await?.is_none() {
+                reply_view(ctx, render_onboarding()).await;
+            } else {
+                let data = load_menu_data(ctx).await?;
+                reply_view(ctx, render_menu(&data, now)).await;
+            }
+        }
         Command::Menu => {
             let data = load_menu_data(ctx).await?;
             reply_view(ctx, render_menu(&data, now)).await;
@@ -1322,6 +1330,14 @@ async fn dispatch_callback(
             ctx.db.set_lang(lang.toggle(), now).await?;
             let data = load_menu_data(ctx).await?;
             show_view(ctx, target, render_menu(&data, now)).await;
+        }
+        Callback::SetLang(selected) => {
+            ctx.db.set_lang(selected, now).await?;
+            let data = load_menu_data(ctx).await?;
+            show_view(ctx, target, render_menu(&data, now)).await;
+        }
+        Callback::TokenHelp => {
+            show_view(ctx, target, render_token_help(lang)).await;
         }
         Callback::BumpList => {
             let views = load_bump_views(ctx).await?;

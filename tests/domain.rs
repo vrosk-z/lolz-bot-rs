@@ -76,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..18, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..21, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
             1 => Callback::Positions,
@@ -92,9 +92,12 @@ proptest! {
             11 => Callback::Status,
             12 => Callback::TogglePause,
             13 => Callback::ToggleLang,
-            14 => Callback::BumpList,
-            15 => Callback::BumpConfirm(id),
-            16 => Callback::BumpNow(id),
+            14 => Callback::SetLang(Lang::Ru),
+            15 => Callback::SetLang(Lang::En),
+            16 => Callback::TokenHelp,
+            17 => Callback::BumpList,
+            18 => Callback::BumpConfirm(id),
+            19 => Callback::BumpNow(id),
             _ => Callback::RemoveBumpThread(id),
         };
         let encoded = callback.encode();

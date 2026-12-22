@@ -774,7 +774,7 @@ pub fn render_top(
             chunk
                 .iter()
                 .map(|forum| {
-                    let label = truncate_chars(&forum.title, 18);
+                    let label = truncate_chars(&forum.title, 32);
                     let data = Callback::Top(forum.forum_id).encode();
                     if forum.forum_id == forum_id {
                         primary_callback_button(label, data)
@@ -860,7 +860,7 @@ pub fn render_recent_bumps(
             chunk
                 .iter()
                 .map(|forum| {
-                    let label = truncate_chars(&forum.title, 18);
+                    let label = truncate_chars(&forum.title, 32);
                     let data = Callback::RecentBumps(forum.forum_id).encode();
                     if forum.forum_id == forum_id {
                         primary_callback_button(label, data)
@@ -1078,7 +1078,13 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
         lang.pick("пример", "example"),
     );
     let kb = vec![
-        vec![lang_btn(lang)],
+        vec![
+            lang_btn(lang),
+            callback_button(
+                lang.pick("Сменить токен", "Change token"),
+                Callback::TokenHelp.encode(),
+            ),
+        ],
         vec![
             refresh_btn(Callback::Settings.encode(), lang),
             menu_btn(lang),
@@ -1346,6 +1352,70 @@ pub fn render_bump_confirm(info: &ThreadInfo, lang: Lang) -> RenderedView {
         ),
         callback_button(lang.pick("Отмена", "Cancel"), Callback::Menu.encode()),
     ]];
+    RenderedView::with_keyboard(html, keyboard(rows))
+}
+
+/// First-run language picker with short token setup note.
+#[must_use]
+pub fn render_onboarding() -> RenderedView {
+    let html = [
+        "<h3>lolz-bot</h3>",
+        "<p>Выберите язык интерфейса · Choose interface language</p>",
+        "<p>Токен <code>LOLZ_API_TOKEN</code> хранится только в <code>.env</code> (scopes: <code>read</code>, <code>post</code>, ",
+        "<a href=\"https://lolz.live/account/api\">lolz.live/account/api</a>).</p>",
+        "<p><code>LOLZ_API_TOKEN</code> stays in <code>.env</code> only and can be rotated manually anytime from Settings.</p>",
+    ]
+    .join("");
+    let rows = vec![vec![
+        primary_callback_button("Русский", Callback::SetLang(Lang::Ru).encode()),
+        primary_callback_button("English", Callback::SetLang(Lang::En).encode()),
+    ]];
+    RenderedView::with_keyboard(html, keyboard(rows))
+}
+
+/// Instructions for rotating `LOLZ_API_TOKEN` manually via `.env`.
+#[must_use]
+pub fn render_token_help(lang: Lang) -> RenderedView {
+    let html = match lang {
+        Lang::Ru => [
+            "<h3>Смена токена Lolzteam API</h3>",
+            "<p>Токен не хранится в базе данных. Для замены отредактируйте <code>.env</code> (или <code>/etc/lolz-bot/lolz-bot.env</code> для Podman/systemd):</p>",
+            "<table><tbody>",
+            "<tr><td>1</td><td>Выпустите токен на <a href=\"https://lolz.live/account/api\">lolz.live/account/api</a> (права: <code>read</code>, <code>post</code>)</td></tr>",
+            "<tr><td>2</td><td>Обновите значение <code>LOLZ_API_TOKEN=...</code> в файле <code>.env</code> (права <code>0600</code>)</td></tr>",
+            "<tr><td>3</td><td>Проверьте токен: <code>lolz-bot check</code></td></tr>",
+            "<tr><td>4</td><td>Перезапустите бота или <code>systemctl restart lolz-bot.service</code></td></tr>",
+            "</tbody></table>",
+        ]
+        .join(""),
+        Lang::En => [
+            "<h3>Change Lolzteam API token</h3>",
+            "<p>The token is not stored in SQLite. To rotate it, edit <code>.env</code> (or <code>/etc/lolz-bot/lolz-bot.env</code> for Podman/systemd):</p>",
+            "<table><tbody>",
+            "<tr><td>1</td><td>Create a token at <a href=\"https://lolz.live/account/api\">lolz.live/account/api</a> (scopes: <code>read</code>, <code>post</code>)</td></tr>",
+            "<tr><td>2</td><td>Update <code>LOLZ_API_TOKEN=...</code> in <code>.env</code> (mode <code>0600</code>)</td></tr>",
+            "<tr><td>3</td><td>Verify it: <code>lolz-bot check</code></td></tr>",
+            "<tr><td>4</td><td>Restart the bot or <code>systemctl restart lolz-bot.service</code></td></tr>",
+            "</tbody></table>",
+        ]
+        .join(""),
+    };
+    let rows = vec![
+        vec![url_button(
+            lang.pick(
+                "Открыть lolz.live/account/api",
+                "Open lolz.live/account/api",
+            ),
+            "https://lolz.live/account/api",
+        )],
+        vec![
+            callback_button(
+                lang.pick("Настройки", "Settings"),
+                Callback::Settings.encode(),
+            ),
+            menu_btn(lang),
+        ],
+    ];
     RenderedView::with_keyboard(html, keyboard(rows))
 }
 

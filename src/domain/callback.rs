@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use super::i18n::Lang;
+
 /// Callback action carried in `callback_data`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callback {
@@ -33,6 +35,10 @@ pub enum Callback {
     TogglePause,
     /// Switch interface language between Russian and English.
     ToggleLang,
+    /// Explicitly select interface language during onboarding.
+    SetLang(Lang),
+    /// Show instructions for updating the Lolzteam API token in `.env`.
+    TokenHelp,
     /// Show bump threads.
     BumpList,
     /// Ask for confirmation before bumping a thread now.
@@ -62,6 +68,8 @@ impl Callback {
             Self::Status => "status".to_owned(),
             Self::TogglePause => "pause".to_owned(),
             Self::ToggleLang => "lang".to_owned(),
+            Self::SetLang(lang) => format!("lang:{}", lang.as_str()),
+            Self::TokenHelp => "tokhelp".to_owned(),
             Self::BumpList => "bumps_my".to_owned(),
             Self::BumpConfirm(thread_id) => format!("bnow:{thread_id}"),
             Self::BumpNow(thread_id) => format!("byes:{thread_id}"),
@@ -99,6 +107,10 @@ impl Callback {
             "status" if arg.is_none() => Self::Status,
             "pause" if arg.is_none() => Self::TogglePause,
             "lang" if arg.is_none() => Self::ToggleLang,
+            "lang" => {
+                Self::SetLang(Lang::parse(arg.unwrap_or_default()).map_err(|_| CallbackError)?)
+            }
+            "tokhelp" if arg.is_none() => Self::TokenHelp,
             "bumps_my" if arg.is_none() => Self::BumpList,
             "bnow" => Self::BumpConfirm(parse_id(arg)?),
             "byes" => Self::BumpNow(parse_id(arg)?),

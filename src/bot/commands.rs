@@ -55,6 +55,8 @@ pub enum SettingsAction {
 /// Parsed bot command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// First-run start command (language picker if not yet selected).
+    Start,
     /// Open the main menu.
     Menu,
     /// Show command help.
@@ -111,7 +113,8 @@ pub fn parse_command(text: &str) -> Option<Command> {
     let arg = |index: usize| args.get(index).copied();
 
     let command = match name.as_str() {
-        "start" | "menu" => Command::Menu,
+        "start" => Command::Start,
+        "menu" => Command::Menu,
         "help" => Command::Help,
         "status" => Command::Status,
         "pause" => Command::Pause,
