@@ -80,9 +80,13 @@ Thread references accept numeric IDs or `lolz.team`, `lolz.live`, and `lolz.guru
 Prebuilt Linux binary from [GitHub Releases](https://github.com/vrosk-z/lolz-bot-rs/releases) (`ubuntu-22.04`, glibc 2.35):
 
 ```sh
+VER=v0.1.0   # replace with the release tag
+BASE="https://github.com/vrosk-z/lolz-bot-rs/releases/download/${VER}"
+curl -fsSLO "${BASE}/lolz-bot-${VER}-x86_64-unknown-linux-gnu.tar.gz"
+curl -fsSLO "${BASE}/SHA256SUMS"
 sha256sum -c SHA256SUMS
-tar -xzf lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz
-cd lolz-bot-<tag>-x86_64-unknown-linux-gnu
+tar -xzf "lolz-bot-${VER}-x86_64-unknown-linux-gnu.tar.gz"
+cd "lolz-bot-${VER}-x86_64-unknown-linux-gnu"
 cp .env.example .env && chmod 600 .env
 # set ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN in .env
 ./lolz-bot check
