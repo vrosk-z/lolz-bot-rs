@@ -1,5 +1,6 @@
 //! Runtime settings stored in the database and editable from Telegram.
 
+use super::i18n::Lang;
 use super::subscription::WatchEvents;
 
 /// Setting keys editable through `/settings set`.
@@ -14,6 +15,8 @@ pub const KEY_BUMP_POLL_INTERVAL: &str = "bump_poll_interval_sec";
 pub const KEY_QUIET_HOURS: &str = "quiet_hours";
 /// Setting key for the global notification pause flag (`0`/`1`).
 pub const KEY_PAUSED: &str = "paused";
+/// Setting key for the interface language (`ru`/`en`).
+pub const KEY_LANG: &str = "lang";
 
 /// Default subscription polling interval in seconds.
 pub const DEFAULT_SUB_POLL_INTERVAL: i64 = 180;
@@ -66,13 +69,13 @@ impl AlertMode {
         }
     }
 
-    /// Russian label for views.
+    /// Localized label for views.
     #[must_use]
-    pub const fn label_ru(self) -> &'static str {
+    pub const fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::Off => "выкл",
-            Self::Above => "выше меня / топ-10",
-            Self::All => "все",
+            Self::Off => lang.pick("выкл", "off"),
+            Self::Above => lang.pick("выше меня / топ-10", "above me / top-10"),
+            Self::All => lang.pick("все", "all"),
         }
     }
 }
@@ -203,6 +206,7 @@ pub fn normalize_setting(key: &str, raw: &str) -> Result<String, SettingsValueEr
             let parsed = QuietHours::parse(raw)?;
             Ok(parsed.map_or_else(|| "off".to_owned(), QuietHours::format))
         }
+        KEY_LANG => Lang::parse(raw).map(|lang| lang.as_str().to_owned()),
         _ => Err(SettingsValueError("неизвестный параметр")),
     }
 }

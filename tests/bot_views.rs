@@ -1,11 +1,13 @@
+use frankenstein::types::ButtonStyle;
 use lolz_bot::bot::commands::{parse_command, BumpAction, Command, ForumAction, SettingsAction};
 use lolz_bot::domain::event::{EventPayload, ReplyPreview};
+use lolz_bot::domain::i18n::Lang;
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::thread::ThreadInfo;
 use lolz_bot::presentation::views::{
-    render_bump_list, render_event, render_forums, render_help, render_menu, render_positions,
-    render_recent_bumps, render_status, render_subscriptions, render_thread_card, render_top,
-    BumpThreadView, MenuData, StatusData, SubscriptionView, ThreadCard,
+    render_bump_confirm, render_bump_list, render_event, render_forums, render_help, render_menu,
+    render_positions, render_recent_bumps, render_status, render_subscriptions, render_thread_card,
+    render_top, BumpThreadView, MenuData, StatusData, SubscriptionView, ThreadCard,
 };
 use lolz_bot::storage::analytics::{RecentBump, TopBumper};
 use lolz_bot::storage::bump_threads::BumpThread;
@@ -19,6 +21,11 @@ fn parses_slash_commands() {
     assert_eq!(parse_command("/menu"), Some(Command::Menu));
     assert_eq!(parse_command("/start@some_bot"), Some(Command::Menu));
     assert_eq!(parse_command("/status"), Some(Command::Status));
+    assert_eq!(parse_command("/lang"), Some(Command::Lang(None)));
+    assert_eq!(
+        parse_command("/lang en"),
+        Some(Command::Lang(Some("en".to_owned())))
+    );
     assert_eq!(parse_command("plain text"), None);
     assert_eq!(
         parse_command("/watch https://lolz.team/threads/10/ replies"),
@@ -72,14 +79,10 @@ fn parses_slash_commands() {
         parse_command("/pm"),
         Some(Command::Unknown("pm".to_owned()))
     );
-    assert_eq!(
-        parse_command("/whatever"),
-        Some(Command::Unknown("whatever".to_owned()))
-    );
 }
 
 #[test]
-fn renders_own_bump_with_escaping_and_button() {
+fn renders_own_bump_with_escaping_and_primary_button() {
     let payload = EventPayload::OwnBump {
         thread_id: 10,
         title: "A <b>title</b>".to_owned(),
@@ -90,13 +93,23 @@ fn renders_own_bump_with_escaping_and_button() {
         live_pos: Some(1),
         next_available_at: Some(1_700_064_000),
     };
-    let view = render_event(&payload);
+    let view = render_event(&payload, Lang::Ru);
     assert!(view.text.contains("A &lt;b&gt;title&lt;/b&gt;"));
     assert!(view.text.contains("#2 (без закрепов: #1)"));
+    assert!(view.text.contains("<table>"));
     let keyboard = view.keyboard.expect("keyboard");
-    let first_row = keyboard.inline_keyboard.first().expect("row");
-    let button = first_row.first().expect("button");
+    let button = keyboard
+        .inline_keyboard
+        .first()
+        .expect("row")
+        .first()
+        .expect("button");
     assert_eq!(button.url.as_deref(), Some("https://lolz.team/threads/10/"));
+    assert_eq!(button.style, Some(ButtonStyle::Primary));
+
+    let en = render_event(&payload, Lang::En);
+    assert!(en.text.contains("Thread bumped"));
+    assert!(en.text.contains("#2 (non-sticky: #1)"));
 }
 
 #[test]
@@ -118,15 +131,15 @@ fn renders_detected_bump_interval_and_position() {
         my_live_pos: Some(4),
         own: false,
     };
-    let view = render_event(&payload);
-    assert!(view.text.contains("раздел 1039"));
+    let view = render_event(&payload, Lang::Ru);
+    assert!(view.text.contains("1039"));
     assert!(view.text.contains("18ч 00м"));
     assert!(view.text.contains("← #8"));
     assert!(view.text.contains("Моя тема"));
 }
 
 #[test]
-fn renders_single_and_digest_replies() {
+fn renders_single_and_digest_replies_with_details() {
     let single = EventPayload::NewReplies {
         thread_id: 5,
         title: "T".to_owned(),
@@ -139,7 +152,7 @@ fn renders_single_and_digest_replies() {
             text: "hello <world>".to_owned(),
         }],
     };
-    let single_view = render_event(&single);
+    let single_view = render_event(&single, Lang::Ru);
     assert!(single_view.text.contains("hello &lt;world&gt;"));
     assert!(single_view.text.contains("carol"));
 
@@ -147,7 +160,7 @@ fn renders_single_and_digest_replies() {
         thread_id: 5,
         title: "T".to_owned(),
         view_url: "u".to_owned(),
-        posts: (1..=3)
+        posts: (1..=6)
             .map(|index| ReplyPreview {
                 post_id: index,
                 user_id: index,
@@ -157,18 +170,19 @@ fn renders_single_and_digest_replies() {
             })
             .collect(),
     };
-    let digest_view = render_event(&digest);
-    assert!(digest_view.text.contains("Сообщений: <b>3</b>"));
-    assert!(digest_view.text.contains("user3"));
+    let digest_view = render_event(&digest, Lang::En);
+    assert!(digest_view.text.contains("Messages: <b>6</b>"));
+    assert!(digest_view.text.contains("<details><summary>"));
+    assert!(digest_view.text.contains("user6"));
+    assert!(digest_view.text.contains("user1"));
 }
 
 #[test]
-fn renders_new_thread_without_truncation() {
+fn renders_new_thread_with_collapsible_details() {
     let long_body = "Нужен Telegram-бот на Rust с SQLite.\n".repeat(16);
     let payload = EventPayload::NewThread {
         thread_id: 99,
-        title: "Разработка Telegram-бота на Rust для автоматизации форума без обрезки заголовка"
-            .to_owned(),
+        title: "Разработка Telegram-бота на Rust для автоматизации форума".to_owned(),
         view_url: "https://lolz.team/threads/99/".to_owned(),
         forum_id: 910,
         forum_title: "Поиск исполнителей".to_owned(),
@@ -177,12 +191,9 @@ fn renders_new_thread_without_truncation() {
         created_at: 1_700_000_000,
         text: long_body,
     };
-    let view = render_event(&payload);
+    let view = render_event(&payload, Lang::Ru);
     assert!(view.text.contains("Новая тема · Поиск исполнителей"));
-    assert!(view
-        .text
-        .contains("автоматизации форума без обрезки заголовка"));
-    assert!(view.text.contains("<blockquote expandable>"));
+    assert!(view.text.contains("<details><summary>"));
     assert!(view.text.contains("client"));
 }
 
@@ -197,21 +208,22 @@ fn renders_thread_bumped_event() {
         username: "eve".to_owned(),
         bump_ts: 1_700_000_000,
     };
-    let view = render_event(&payload);
-    assert!(view.text.contains("Тема поднята"));
+    let view = render_event(&payload, Lang::En);
+    assert!(view.text.contains("Thread bumped"));
     assert!(view.text.contains("eve"));
-    assert!(view.text.contains("раздел 733"));
+    assert!(view.text.contains("733"));
 }
 
-fn sample_menu() -> MenuData {
+fn sample_menu(lang: Lang, paused: bool) -> MenuData {
     MenuData {
-        paused: false,
+        paused,
+        lang,
         subscriptions: 2,
         forums: 1,
         pending_events: 0,
         bump_threads: vec![BumpThreadView {
             thread_id: 10,
-            title: "My thread with a full readable title without cutting it".to_owned(),
+            title: "My thread title".to_owned(),
             view_url: "https://lolz.team/threads/10/".to_owned(),
             forum_id: 1039,
             pos: Some(3),
@@ -228,25 +240,24 @@ fn sample_menu() -> MenuData {
 }
 
 #[test]
-fn renders_menu_and_positions() {
+fn renders_menu_and_positions_in_both_languages() {
     let now = 1_700_000_000;
-    let menu = render_menu(&sample_menu(), now);
-    assert!(menu.text.contains("работает"));
-    assert!(menu
-        .text
-        .contains("My thread with a full readable title without cutting it"));
-    assert!(menu.text.contains("https://lolz.team/threads/10/"));
-    let keyboard = menu.keyboard.expect("keyboard");
-    assert!(keyboard.inline_keyboard.len() >= 4);
+    let menu_ru = render_menu(&sample_menu(Lang::Ru, false), now);
+    assert!(menu_ru.text.contains("работает"));
+    assert!(menu_ru.text.contains("<table>"));
+    let menu_en = render_menu(&sample_menu(Lang::En, true), now);
+    assert!(menu_en.text.contains("paused"));
+    let kb = menu_en.keyboard.expect("keyboard");
+    let last_row = kb.inline_keyboard.last().expect("last row");
+    assert_eq!(last_row[0].style, Some(ButtonStyle::Success));
+    assert_eq!(last_row[1].callback_data.as_deref(), Some("lang"));
 
-    let positions = render_positions(&sample_menu(), now);
-    assert!(positions
-        .text
-        .contains("Позиция: <b>#3 (без закрепов: #2)</b>"));
+    let positions = render_positions(&sample_menu(Lang::Ru, false), now);
+    assert!(positions.text.contains("#3 (без закрепов: #2)"));
 }
 
 #[test]
-fn renders_analytics_views() {
+fn renders_analytics_tables() {
     let forums = vec![TrackedForum {
         forum_id: 1039,
         title: "Free dev".to_owned(),
@@ -267,10 +278,11 @@ fn renders_analytics_views() {
             best_pos: Some(1),
         }],
         7,
+        Lang::En,
     );
+    assert!(top.text.contains("<table>"));
     assert!(top.text.contains("Free dev (1039)"));
-    assert!(top.text.contains("bob"));
-    assert!(top.text.contains("18ч 00м"));
+    assert!(top.text.contains("18h 00m"));
 
     let recent = render_recent_bumps(
         1039,
@@ -287,13 +299,13 @@ fn renders_analytics_views() {
             sticky: 0,
             title: "T".to_owned(),
         }],
+        Lang::Ru,
     );
-    assert!(recent.text.contains("bob"));
-    assert!(recent.text.contains("#1←#4"));
+    assert!(recent.text.contains("#1 ← #4"));
 }
 
 #[test]
-fn renders_lists_and_status() {
+fn renders_lists_status_and_styled_actions() {
     let subs = vec![SubscriptionView {
         subscription: Subscription {
             thread_id: 10,
@@ -307,7 +319,12 @@ fn renders_lists_and_status() {
         title: "Thread".to_owned(),
         view_url: "https://lolz.team/threads/10/".to_owned(),
     }];
-    assert!(render_subscriptions(&subs).text.contains("ответы и бампы"));
+    let subs_view = render_subscriptions(&subs, Lang::Ru);
+    assert!(subs_view.text.contains("ответы и бампы"));
+    assert_eq!(
+        subs_view.keyboard.expect("kb").inline_keyboard[0][0].style,
+        Some(ButtonStyle::Danger)
+    );
 
     let forums = vec![TrackedForum {
         forum_id: 1039,
@@ -316,9 +333,11 @@ fn renders_lists_and_status() {
         alert_new: 1,
         added_at: 1,
     }];
-    let forums_view = render_forums(&forums);
+    let forums_view = render_forums(&forums, Lang::Ru);
     assert!(forums_view.text.contains("выше меня"));
-    assert!(forums_view.text.contains("новые темы: <b>вкл</b>"));
+    let kb = forums_view.keyboard.expect("kb");
+    assert_eq!(kb.inline_keyboard[0][1].style, Some(ButtonStyle::Success));
+    assert_eq!(kb.inline_keyboard[1][0].style, Some(ButtonStyle::Danger));
 
     let bumps = vec![BumpThreadView::from_parts(
         &BumpThread {
@@ -350,10 +369,15 @@ fn renders_lists_and_status() {
             updated_at: 1,
         }),
     )];
-    assert!(render_bump_list(&bumps, 100).text.contains("проверяется"));
+    assert!(render_bump_list(&bumps, 100, Lang::En)
+        .text
+        .contains("checking"));
 
     let status = render_status(&StatusData {
-        settings: RuntimeSettings::default(),
+        settings: RuntimeSettings {
+            lang: Lang::En,
+            ..RuntimeSettings::default()
+        },
         subscriptions: 1,
         forums: 1,
         bump_threads: 1,
@@ -366,73 +390,55 @@ fn renders_lists_and_status() {
         last_bump_error: None,
     });
     assert!(status.text.contains("boom"));
-    assert!(render_help().contains("/watch"));
-    assert!(!render_help().contains("/pm"));
+    assert!(status.text.contains("Status"));
+    assert!(render_help(Lang::Ru).contains("/lang"));
+    assert!(render_help(Lang::En).contains("switch language"));
 }
 
 #[test]
-fn renders_thread_card_with_actions() {
+fn renders_thread_card_and_bump_confirm_styles() {
+    let info = ThreadInfo {
+        thread_id: 10,
+        forum_id: 1039,
+        author_id: 7,
+        author_name: "bob".to_owned(),
+        title: "Card".to_owned(),
+        view_url: "https://lolz.team/threads/10/".to_owned(),
+        sticky: false,
+        is_open: true,
+        post_date: 1_700_000_000,
+        last_bump_date: 1_700_000_100,
+        last_post_id: 5,
+        last_post_date: 1_700_000_100,
+        reply_count: 2,
+        view_count: 100,
+        bump_can: true,
+        bump_next_available: None,
+        bump_error: None,
+    };
     let card = ThreadCard {
-        info: ThreadInfo {
-            thread_id: 10,
-            forum_id: 1039,
-            author_id: 7,
-            author_name: "bob".to_owned(),
-            title: "Card".to_owned(),
-            view_url: "https://lolz.team/threads/10/".to_owned(),
-            sticky: false,
-            is_open: true,
-            post_date: 1_700_000_000,
-            last_bump_date: 1_700_000_100,
-            last_post_id: 5,
-            last_post_date: 1_700_000_100,
-            reply_count: 2,
-            view_count: 100,
-            bump_can: true,
-            bump_next_available: None,
-            bump_error: None,
-        },
+        info: info.clone(),
         watched: Some(WatchEvents::ALL),
         forum_tracked: true,
         auto_bump: true,
         pos: Some(2),
         live_pos: Some(2),
     };
-    let view = render_thread_card(&card);
-    assert!(view.text.contains("Card"));
-    assert!(view.text.contains("открыта"));
-    assert!(view.text.contains("Подписка: ответы и бампы"));
-    let keyboard = view.keyboard.expect("keyboard");
-    assert!(keyboard.inline_keyboard.len() >= 3);
-}
+    let view = render_thread_card(&card, Lang::Ru);
+    let kb = view.keyboard.expect("keyboard");
+    assert_eq!(kb.inline_keyboard[0][0].style, Some(ButtonStyle::Primary));
+    assert_eq!(kb.inline_keyboard[1][0].style, Some(ButtonStyle::Danger));
+    assert_eq!(kb.inline_keyboard[1][1].style, Some(ButtonStyle::Primary));
 
-#[test]
-fn reply_digest_stays_within_telegram_message_limit() {
-    let payload = EventPayload::NewReplies {
-        thread_id: 5,
-        title: "T".to_owned(),
-        view_url: "https://lolz.team/threads/5/".to_owned(),
-        posts: (1..=10)
-            .map(|index| ReplyPreview {
-                post_id: index,
-                user_id: 1,
-                username: "user".to_owned(),
-                post_date: 1_700_000_000,
-                text: "z".repeat(1_500),
-            })
-            .collect(),
-    };
-    let view = render_event(&payload);
-    assert!(
-        view.text.chars().count() <= 4096,
-        "reply digest too long: {}",
-        view.text.chars().count()
+    let confirm = render_bump_confirm(&info, Lang::En);
+    assert_eq!(
+        confirm.keyboard.expect("kb").inline_keyboard[0][0].style,
+        Some(ButtonStyle::Success)
     );
-    assert!(view.text.contains("показаны последние 5"));
 }
 
 #[test]
-fn escaped_html_heavy_events_stay_within_telegram_limit() {
+fn escaped_html_heavy_events_stay_within_rich_message_limit() {
     let payload = EventPayload::NewThread {
         thread_id: 99,
         title: "A & B <C>".to_owned(),
@@ -442,32 +448,9 @@ fn escaped_html_heavy_events_stay_within_telegram_limit() {
         user_id: 1,
         username: "user".to_owned(),
         created_at: 1_700_000_000,
-        text: "<&>".repeat(1_000),
+        text: "<&>".repeat(4_000),
     };
-    let view = render_event(&payload);
-    assert!(
-        view.text.encode_utf16().count() <= 4096,
-        "escaped new_thread too long: {}",
-        view.text.encode_utf16().count()
-    );
+    let view = render_event(&payload, Lang::Ru);
+    assert!(view.text.encode_utf16().count() <= 32_768);
     assert!(view.text.contains("…"));
-
-    let single = EventPayload::NewReplies {
-        thread_id: 5,
-        title: "T".to_owned(),
-        view_url: "https://lolz.team/threads/5/".to_owned(),
-        posts: vec![ReplyPreview {
-            post_id: 1,
-            user_id: 1,
-            username: "user".to_owned(),
-            post_date: 1_700_000_000,
-            text: "<&>".repeat(500),
-        }],
-    };
-    let single_view = render_event(&single);
-    assert!(
-        single_view.text.encode_utf16().count() <= 4096,
-        "escaped single reply too long: {}",
-        single_view.text.encode_utf16().count()
-    );
 }

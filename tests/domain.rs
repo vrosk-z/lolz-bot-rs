@@ -1,14 +1,14 @@
 use lolz_bot::domain::bump::{bump_error_backoff, is_bump_due};
 use lolz_bot::domain::callback::Callback;
 use lolz_bot::domain::event::{EventPayload, ReplyPreview};
+use lolz_bot::domain::i18n::Lang;
 use lolz_bot::domain::settings::{
-    normalize_setting, parse_watch_events_or_all, AlertMode, QuietHours, KEY_QUIET_HOURS,
+    normalize_setting, parse_watch_events_or_all, AlertMode, QuietHours, KEY_LANG, KEY_QUIET_HOURS,
     KEY_SUB_POLL_INTERVAL, KEY_TRACK_PAGES,
 };
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::text::{
-    format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape, snippet,
-    truncate_chars,
+    format_duration, guess_cooldown_label, html_attr_escape, html_escape, snippet, truncate_chars,
 };
 use lolz_bot::domain::thread_ref::{canonical_thread_url, parse_thread_ref, ThreadRefError};
 use lolz_bot::domain::ThreadId;
@@ -76,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..17, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..18, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
             1 => Callback::Positions,
@@ -91,9 +91,10 @@ proptest! {
             10 => Callback::Settings,
             11 => Callback::Status,
             12 => Callback::TogglePause,
-            13 => Callback::BumpList,
-            14 => Callback::BumpConfirm(id),
-            15 => Callback::BumpNow(id),
+            13 => Callback::ToggleLang,
+            14 => Callback::BumpList,
+            15 => Callback::BumpConfirm(id),
+            16 => Callback::BumpNow(id),
             _ => Callback::RemoveBumpThread(id),
         };
         let encoded = callback.encode();
@@ -301,10 +302,13 @@ fn text_helpers_handle_unicode_and_html() {
     assert_eq!(truncate_chars("abc", 3), "abc");
     assert_eq!(truncate_chars("привет", 3), "пр…");
     assert_eq!(snippet("[IMG]\n\nПривет   мир\n\n[IMG]", 50), "Привет мир");
-    assert_eq!(format_duration_ru(Some(65_100)), "18ч 05м");
-    assert_eq!(format_duration_ru(Some(90_000)), "1д 1ч");
-    assert_eq!(format_duration_ru(None), "-");
-    assert_eq!(guess_cooldown_label(Some(18 * 3600)), "~18ч");
-    assert_eq!(guess_cooldown_label(Some(12 * 3600)), "~12ч");
-    assert_eq!(guess_cooldown_label(None), "?");
+    assert_eq!(format_duration(Some(65_100), Lang::Ru), "18ч 05м");
+    assert_eq!(format_duration(Some(90_000), Lang::Ru), "1д 1ч");
+    assert_eq!(format_duration(Some(65_100), Lang::En), "18h 05m");
+    assert_eq!(format_duration(None, Lang::Ru), "-");
+    assert_eq!(guess_cooldown_label(Some(18 * 3600), Lang::Ru), "~18ч");
+    assert_eq!(guess_cooldown_label(Some(12 * 3600), Lang::En), "~12h");
+    assert_eq!(guess_cooldown_label(None, Lang::En), "?");
+    assert_eq!(normalize_setting(KEY_LANG, "EN").expect("en"), "en");
+    assert!(normalize_setting(KEY_LANG, "de").is_err());
 }

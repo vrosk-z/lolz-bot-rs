@@ -6,14 +6,14 @@ use std::time::Duration;
 use frankenstein::client_reqwest::Bot;
 use frankenstein::methods::{
     AnswerCallbackQueryParams, DeleteWebhookParams, EditMessageTextParams, GetUpdatesParams,
-    SendMessageParams, SetMyCommandsParams,
+    SendRichMessageParams, SetMyCommandsParams,
 };
+use frankenstein::rich_message::InputRichMessage;
 use frankenstein::types::{
-    AllowedUpdate, BotCommand, BotFullInfo, ChatId, InlineKeyboardMarkup, LinkPreviewOptions,
-    Message, ReplyMarkup,
+    AllowedUpdate, BotCommand, BotFullInfo, ChatId, InlineKeyboardMarkup, Message, ReplyMarkup,
 };
 use frankenstein::updates::Update;
-use frankenstein::{AsyncTelegramApi as _, ParseMode};
+use frankenstein::AsyncTelegramApi as _;
 use secrecy::{ExposeSecret, SecretString};
 
 use super::error::TelegramError;
@@ -127,10 +127,11 @@ impl TelegramClient {
         Ok(())
     }
 
-    /// Register the slash command menu.
+    /// Register the slash command menu for an optional ISO 639-1 language code.
     pub async fn set_my_commands(
         &self,
         commands: &[(String, String)],
+        language_code: Option<&str>,
     ) -> Result<(), TelegramError> {
         let params = SetMyCommandsParams {
             commands: commands
@@ -142,7 +143,7 @@ impl TelegramClient {
                 })
                 .collect(),
             scope: None,
-            language_code: None,
+            language_code: language_code.map(str::to_owned),
         };
         self.bot.set_my_commands(&params).await?;
         Ok(())
@@ -164,29 +165,21 @@ impl TelegramClient {
         Ok(self.bot.get_updates(&params).await?.result)
     }
 
-    /// Send an HTML-formatted message with an optional inline keyboard.
+    /// Send a Bot API 10.5 Rich Message (HTML) with an optional styled inline keyboard.
     pub async fn send_message(
         &self,
         chat_id: i64,
-        text: &str,
+        html: &str,
         keyboard: Option<InlineKeyboardMarkup>,
     ) -> Result<Message, TelegramError> {
-        let params = SendMessageParams {
+        let rich_message = InputRichMessage::builder().html(html).build();
+        let params = SendRichMessageParams {
             business_connection_id: None,
             chat_id: Some(ChatId::Integer(chat_id)),
             message_thread_id: None,
             direct_messages_topic_id: None,
             ephemeral_message_parameters: None,
-            text: text.to_owned(),
-            parse_mode: Some(ParseMode::Html),
-            entities: None,
-            link_preview_options: Some(LinkPreviewOptions {
-                is_disabled: Some(true),
-                url: None,
-                prefer_small_media: None,
-                prefer_large_media: None,
-                show_above_text: None,
-            }),
+            rich_message,
             disable_notification: Some(false),
             protect_content: None,
             allow_paid_broadcast: None,
@@ -195,33 +188,28 @@ impl TelegramClient {
             reply_parameters: None,
             reply_markup: keyboard.map(ReplyMarkup::InlineKeyboardMarkup),
         };
-        Ok(self.bot.send_message(&params).await?.result)
+        Ok(self.bot.send_rich_message(&params).await?.result)
     }
 
-    /// Edit an HTML message in place. Editing to identical content is a no-op.
+    /// Edit a Rich Message in place. Editing to identical content is a no-op.
     pub async fn edit_message_text(
         &self,
         chat_id: i64,
         message_id: i32,
-        text: &str,
+        html: &str,
         keyboard: Option<InlineKeyboardMarkup>,
     ) -> Result<(), TelegramError> {
+        let rich_message = InputRichMessage::builder().html(html).build();
         let params = EditMessageTextParams {
             business_connection_id: None,
             chat_id: Some(ChatId::Integer(chat_id)),
             message_id: Some(message_id),
             inline_message_id: None,
-            text: Some(text.to_owned()),
-            parse_mode: Some(ParseMode::Html),
+            text: None,
+            parse_mode: None,
             entities: None,
-            link_preview_options: Some(LinkPreviewOptions {
-                is_disabled: Some(true),
-                url: None,
-                prefer_small_media: None,
-                prefer_large_media: None,
-                show_above_text: None,
-            }),
-            rich_message: None,
+            link_preview_options: None,
+            rich_message: Some(rich_message),
             reply_markup: keyboard,
         };
         match self.bot.edit_message_text(&params).await {

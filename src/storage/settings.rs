@@ -4,10 +4,12 @@ use std::collections::HashMap;
 
 use sqlx::FromRow;
 
+use crate::domain::i18n::Lang;
 use crate::domain::settings::{
     normalize_setting, QuietHours, SettingsValueError, DEFAULT_BUMP_POLL_INTERVAL,
     DEFAULT_SUB_POLL_INTERVAL, DEFAULT_TRACK_INTERVAL, DEFAULT_TRACK_PAGES, KEY_BUMP_POLL_INTERVAL,
-    KEY_PAUSED, KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_INTERVAL, KEY_TRACK_PAGES,
+    KEY_LANG, KEY_PAUSED, KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_INTERVAL,
+    KEY_TRACK_PAGES,
 };
 
 use super::{Database, StorageError, StorageResult};
@@ -33,6 +35,8 @@ pub struct RuntimeSettings {
     pub quiet_hours: Option<QuietHours>,
     /// Whether background notifications are paused.
     pub paused: bool,
+    /// Active bot interface language.
+    pub lang: Lang,
 }
 
 impl Default for RuntimeSettings {
@@ -44,6 +48,7 @@ impl Default for RuntimeSettings {
             bump_poll_interval_sec: DEFAULT_BUMP_POLL_INTERVAL,
             quiet_hours: None,
             paused: false,
+            lang: Lang::Ru,
         }
     }
 }
@@ -101,6 +106,11 @@ impl Database {
             .await
     }
 
+    /// Set the interface language (`ru`/`en`).
+    pub async fn set_lang(&self, lang: Lang, now: i64) -> StorageResult<()> {
+        self.set_setting(KEY_LANG, lang.as_str(), now).await
+    }
+
     /// Load and validate all runtime settings.
     pub async fn runtime_settings(&self) -> StorageResult<RuntimeSettings> {
         let rows: Vec<SettingRow> = sqlx::query_as("SELECT key, value FROM settings")
@@ -131,6 +141,12 @@ impl Database {
             Some("1") => true,
             Some(_) => return Err(StorageError::InvalidData("paused must be 0 or 1")),
         };
+        let lang = match map.get(KEY_LANG) {
+            None => Lang::Ru,
+            Some(raw) => {
+                Lang::parse(raw).map_err(|_| StorageError::InvalidData("lang must be ru or en"))?
+            }
+        };
         Ok(RuntimeSettings {
             sub_poll_interval_sec: int_setting(
                 KEY_SUB_POLL_INTERVAL,
@@ -148,6 +164,7 @@ impl Database {
             )?,
             quiet_hours,
             paused,
+            lang,
         })
     }
 }

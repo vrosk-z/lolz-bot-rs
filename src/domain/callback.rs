@@ -31,6 +31,8 @@ pub enum Callback {
     Status,
     /// Pause or resume notifications.
     TogglePause,
+    /// Switch interface language between Russian and English.
+    ToggleLang,
     /// Show bump threads.
     BumpList,
     /// Ask for confirmation before bumping a thread now.
@@ -59,6 +61,7 @@ impl Callback {
             Self::Settings => "settings".to_owned(),
             Self::Status => "status".to_owned(),
             Self::TogglePause => "pause".to_owned(),
+            Self::ToggleLang => "lang".to_owned(),
             Self::BumpList => "bumps_my".to_owned(),
             Self::BumpConfirm(thread_id) => format!("bnow:{thread_id}"),
             Self::BumpNow(thread_id) => format!("byes:{thread_id}"),
@@ -95,6 +98,7 @@ impl Callback {
             "settings" if arg.is_none() => Self::Settings,
             "status" if arg.is_none() => Self::Status,
             "pause" if arg.is_none() => Self::TogglePause,
+            "lang" if arg.is_none() => Self::ToggleLang,
             "bumps_my" if arg.is_none() => Self::BumpList,
             "bnow" => Self::BumpConfirm(parse_id(arg)?),
             "byes" => Self::BumpNow(parse_id(arg)?),

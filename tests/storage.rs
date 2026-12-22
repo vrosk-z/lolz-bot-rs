@@ -47,6 +47,7 @@ async fn runtime_settings_use_defaults_and_validated_updates() {
     assert_eq!(defaults.bump_poll_interval_sec, 60);
     assert_eq!(defaults.quiet_hours, None);
     assert!(!defaults.paused);
+    assert_eq!(defaults.lang, lolz_bot::domain::i18n::Lang::Ru);
 
     let now = now_epoch();
     let normalized = db

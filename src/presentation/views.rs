@@ -1,13 +1,14 @@
-//! Pure Telegram view renderers. All text is HTML-escaped for parse mode HTML.
+//! Pure Telegram Rich Message HTML renderers with RU/EN i18n and styled keyboards.
 
 use frankenstein::types::InlineKeyboardMarkup;
 
 use crate::domain::callback::Callback;
 use crate::domain::event::EventPayload;
+use crate::domain::i18n::Lang;
 use crate::domain::settings::QuietHours;
 use crate::domain::subscription::WatchEvents;
 use crate::domain::text::{
-    format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape, html_escape_limited,
+    format_duration, guess_cooldown_label, html_attr_escape, html_escape, html_escape_limited,
     truncate_chars,
 };
 use crate::domain::thread::ThreadInfo;
@@ -17,21 +18,23 @@ use crate::storage::forums::TrackedForum;
 use crate::storage::settings::RuntimeSettings;
 use crate::storage::subscriptions::Subscription;
 use crate::storage::threads::ThreadRecord;
-use crate::telegram::markup::{callback_button, keyboard, url_button};
+use crate::telegram::markup::{
+    callback_button, danger_callback_button, keyboard, primary_callback_button,
+    success_callback_button, url_button,
+};
 
 use super::time::{fmt_datetime_msk, fmt_hm_msk, fmt_short_msk};
 
-const QUOTE_EXPAND_CHARS: usize = 450;
-const QUOTE_EXPAND_LINES: usize = 8;
-const DIGEST_TEXT_CHARS: usize = 300;
-const TELEGRAM_TEXT_LIMIT_UTF16: usize = 4096;
-const TELEGRAM_SAFE_BUDGET_UTF16: usize = 3950;
-const DIGEST_MAX_SHOWN: usize = 5;
+const COLLAPSE_CHARS: usize = 360;
+const COLLAPSE_LINES: usize = 6;
+const DIGEST_TEXT_CHARS: usize = 420;
+const RICH_TEXT_LIMIT_UTF16: usize = 32_000;
+const RICH_SAFE_BUDGET_UTF16: usize = 30_000;
 
-/// Rendered message with an optional inline keyboard.
+/// Rendered Rich Message HTML with an optional styled inline keyboard.
 #[derive(Clone, Debug)]
 pub struct RenderedView {
-    /// HTML message text.
+    /// Rich Message HTML body.
     pub text: String,
     /// Inline keyboard.
     pub keyboard: Option<InlineKeyboardMarkup>,
@@ -105,6 +108,8 @@ impl BumpThreadView {
 pub struct MenuData {
     /// Whether background notifications are paused.
     pub paused: bool,
+    /// Active UI language.
+    pub lang: Lang,
     /// Number of subscriptions.
     pub subscriptions: usize,
     /// Number of tracked forums.
@@ -161,6 +166,27 @@ pub struct SubscriptionView {
     pub view_url: String,
 }
 
+/// Thread card data.
+#[derive(Clone, Debug)]
+pub struct ThreadCard {
+    /// Live thread info.
+    pub info: ThreadInfo,
+    /// Watched events, when subscribed.
+    pub watched: Option<WatchEvents>,
+    /// Whether the containing forum is tracked.
+    pub forum_tracked: bool,
+    /// Whether the thread is in the auto-bump list.
+    pub auto_bump: bool,
+    /// Cached listing position.
+    pub pos: Option<i64>,
+    /// Cached live position.
+    pub live_pos: Option<i64>,
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
 fn title_link(title: &str, url: &str) -> String {
     let escaped = html_escape(title);
     let trimmed_url = url.trim();
@@ -174,67 +200,74 @@ fn title_link(title: &str, url: &str) -> String {
     }
 }
 
-fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+fn kv_table(rows: &[(&str, String)]) -> String {
+    let body = rows
+        .iter()
+        .map(|(k, v)| format!("<tr><td>{}</td><td>{v}</td></tr>", html_escape(k)))
+        .collect::<Vec<_>>()
+        .join("");
+    format!("<table><tbody>{body}</tbody></table>")
 }
 
-fn render_blockquote(text: &str, max_escaped_utf16: usize) -> String {
+fn render_post_block(text: &str, lang: Lang, max_escaped_utf16: usize) -> String {
     let escaped = html_escape_limited(text, max_escaped_utf16);
-    if text.chars().count() > QUOTE_EXPAND_CHARS || text.lines().count() > QUOTE_EXPAND_LINES {
-        format!("<blockquote expandable>{escaped}</blockquote>")
+    if text.chars().count() > COLLAPSE_CHARS || text.lines().count() > COLLAPSE_LINES {
+        let summary = lang.pick("Текст сообщения", "Message text");
+        format!("<details><summary>{summary}</summary><blockquote>{escaped}</blockquote></details>")
     } else {
         format!("<blockquote>{escaped}</blockquote>")
     }
 }
 
-fn append_lines_within_limit(lines: &mut Vec<String>, extra: Vec<String>, omitted_label: &str) {
-    let mut used = utf16_len(&lines.join("\n"));
-    let reserve = utf16_len(omitted_label).saturating_add(4);
-    for (index, block) in extra.iter().enumerate() {
-        let block_units = utf16_len(block).saturating_add(1);
-        let remaining_after = extra.len().saturating_sub(index + 1);
-        let needed = if remaining_after > 0 {
-            block_units.saturating_add(reserve)
-        } else {
-            block_units
-        };
-        if used.saturating_add(needed) > TELEGRAM_TEXT_LIMIT_UTF16 {
-            let left = extra.len().saturating_sub(index);
-            lines.push(format!("{omitted_label}: {left}"));
-            return;
-        }
-        lines.push(block.clone());
-        used = used.saturating_add(block_units);
-    }
-}
-
-fn format_cooldown(view: &BumpThreadView, now: i64) -> String {
+fn format_cooldown(view: &BumpThreadView, now: i64, lang: Lang) -> String {
     match view.next_available_at {
         Some(available_at) if available_at > now => {
-            let remaining = format_duration_ru(Some(available_at - now));
+            let remaining = format_duration(Some(available_at - now), lang);
             format!(
-                "<code>{}</code> (через {remaining})",
+                "<code>{}</code> ({remaining})",
                 fmt_datetime_msk(Some(available_at))
             )
         }
-        Some(_) => "<b>готов сейчас</b>".to_owned(),
-        None => "проверяется".to_owned(),
+        Some(_) => format!("<b>{}</b>", lang.pick("готов сейчас", "ready now")),
+        None => lang.pick("проверяется", "checking").to_owned(),
     }
 }
 
-fn format_position(pos: Option<i64>, live_pos: Option<i64>) -> String {
+fn format_position(pos: Option<i64>, live_pos: Option<i64>, lang: Lang) -> String {
     match (pos, live_pos) {
         (Some(pos), Some(live)) if live > 0 && live != pos => {
-            format!("#{pos} (без закрепов: #{live})")
+            format!(
+                "#{pos} ({}: #{live})",
+                lang.pick("без закрепов", "non-sticky")
+            )
         }
         (Some(pos), _) => format!("#{pos}"),
-        _ => "не определена".to_owned(),
+        _ => lang.pick("не определена", "unknown").to_owned(),
     }
 }
 
-/// Notification view for an outbox payload.
+fn open_thread_btn(url: String, lang: Lang) -> frankenstein::types::InlineKeyboardButton {
+    url_button(lang.pick("Открыть тему", "Open thread"), url)
+}
+
+fn menu_btn(lang: Lang) -> frankenstein::types::InlineKeyboardButton {
+    callback_button(lang.pick("Меню", "Menu"), Callback::Menu.encode())
+}
+
+fn refresh_btn(data: String, lang: Lang) -> frankenstein::types::InlineKeyboardButton {
+    callback_button(lang.pick("Обновить", "Refresh"), data)
+}
+
+fn lang_btn(lang: Lang) -> frankenstein::types::InlineKeyboardButton {
+    callback_button(
+        lang.pick("EN / Русский", "RU / English"),
+        Callback::ToggleLang.encode(),
+    )
+}
+
+/// Render an outbox notification payload as a Rich Message.
 #[must_use]
-pub fn render_event(payload: &EventPayload) -> RenderedView {
+pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
     match payload {
         EventPayload::OwnBump {
             thread_id,
@@ -246,25 +279,32 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             next_available_at,
             ..
         } => {
-            let mut lines = vec![
-                "🚀 <b>Тема поднята</b>".to_owned(),
-                title_link(title, view_url),
-                format!(
-                    "Позиция: <b>{}</b> · <code>{}</code>",
-                    format_position(*pos, *live_pos),
-                    fmt_datetime_msk(Some(*bump_ts))
+            let mut rows = vec![
+                (
+                    lang.pick("Позиция", "Position"),
+                    format!("<b>{}</b>", format_position(*pos, *live_pos, lang)),
+                ),
+                (
+                    lang.pick("Время", "Time"),
+                    format!("<code>{}</code>", fmt_datetime_msk(Some(*bump_ts))),
                 ),
             ];
             if let Some(next) = next_available_at {
-                lines.push(format!(
-                    "Следующий бамп: <code>{}</code>",
-                    fmt_datetime_msk(Some(*next))
+                rows.push((
+                    lang.pick("Следующий бамп", "Next bump"),
+                    format!("<code>{}</code>", fmt_datetime_msk(Some(*next))),
                 ));
             }
-            lines.push(format!("ID: <code>{thread_id}</code>"));
+            rows.push(("ID", format!("<code>{thread_id}</code>")));
+            let html = format!(
+                "<h3>{}</h3><p>{}</p>{}",
+                lang.pick("Тема поднята", "Thread bumped"),
+                title_link(title, view_url),
+                kv_table(&rows),
+            );
             RenderedView::with_keyboard(
-                lines.join("\n"),
-                keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
+                html,
+                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
             )
         }
         EventPayload::DetectedBump {
@@ -285,14 +325,20 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             ..
         } => {
             let header = if *own {
-                "🖐 <b>Бамп моей темы</b>".to_owned()
+                lang.pick("Бамп моей темы", "Own thread bumped").to_owned()
             } else {
-                format!("⚡ <b>Бамп · раздел {forum_id}</b>")
+                format!(
+                    "{} · {forum_id}",
+                    lang.pick("Бамп в разделе", "Bump in forum")
+                )
             };
             let mut pos_text = if *sticky {
-                format!("#{pos_after} (закреп)")
+                format!("#{pos_after} ({})", lang.pick("закреп", "pinned"))
             } else if *live_pos_after > 0 && *live_pos_after != *pos_after {
-                format!("#{pos_after} (без закрепов: #{live_pos_after})")
+                format!(
+                    "#{pos_after} ({}: #{live_pos_after})",
+                    lang.pick("без закрепов", "non-sticky")
+                )
             } else {
                 format!("#{pos_after}")
             };
@@ -301,34 +347,46 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
                     pos_text.push_str(&format!(" ← #{before}"));
                 }
             }
-            let mut lines = vec![
-                header,
-                title_link(title, view_url),
-                format!(
-                    "Автор: <b>{}</b> (<code>{user_id}</code>) · <code>{}</code>",
-                    html_escape(username),
-                    fmt_hm_msk(Some(*bump_ts))
+            let mut rows = vec![
+                (
+                    lang.pick("Автор", "Author"),
+                    format!("<b>{}</b> (<code>{user_id}</code>)", html_escape(username)),
                 ),
-                format!("Позиция: <b>{pos_text}</b>"),
+                (
+                    lang.pick("Время", "Time"),
+                    format!("<code>{}</code>", fmt_hm_msk(Some(*bump_ts))),
+                ),
+                (
+                    lang.pick("Позиция", "Position"),
+                    format!("<b>{pos_text}</b>"),
+                ),
             ];
             if let Some(interval) = interval_sec.filter(|value| *value > 60) {
-                lines.push(format!(
-                    "Интервал: <code>{}</code> ({})",
-                    format_duration_ru(Some(interval)),
-                    guess_cooldown_label(Some(interval))
+                rows.push((
+                    lang.pick("Интервал", "Interval"),
+                    format!(
+                        "<code>{}</code> ({})",
+                        format_duration(Some(interval), lang),
+                        guess_cooldown_label(Some(interval), lang)
+                    ),
                 ));
             }
             if !*own {
                 if let (Some(pos), Some(live)) = (my_pos, my_live_pos) {
-                    lines.push(format!(
-                        "Моя тема: <b>{}</b>",
-                        format_position(Some(*pos), Some(*live))
+                    rows.push((
+                        lang.pick("Моя тема", "My thread"),
+                        format!("<b>{}</b>", format_position(Some(*pos), Some(*live), lang)),
                     ));
                 }
             }
+            let html = format!(
+                "<h3>{header}</h3><p>{}</p>{}",
+                title_link(title, view_url),
+                kv_table(&rows),
+            );
             RenderedView::with_keyboard(
-                lines.join("\n"),
-                keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
+                html,
+                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
             )
         }
         EventPayload::ThreadBumped {
@@ -340,19 +398,26 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             username,
             bump_ts,
         } => {
-            let lines = [
-                format!("⚡ <b>Тема поднята · раздел {forum_id}</b>"),
-                title_link(title, view_url),
-                format!(
-                    "Автор: <b>{}</b> (<code>{user_id}</code>) · <code>{}</code>",
-                    html_escape(username),
-                    fmt_hm_msk(Some(*bump_ts))
+            let rows = [
+                (
+                    lang.pick("Автор", "Author"),
+                    format!("<b>{}</b> (<code>{user_id}</code>)", html_escape(username)),
                 ),
-                format!("ID: <code>{thread_id}</code>"),
+                (
+                    lang.pick("Время", "Time"),
+                    format!("<code>{}</code>", fmt_hm_msk(Some(*bump_ts))),
+                ),
+                ("ID", format!("<code>{thread_id}</code>")),
             ];
+            let html = format!(
+                "<h3>{} · {forum_id}</h3><p>{}</p>{}",
+                lang.pick("Тема поднята", "Thread bumped"),
+                title_link(title, view_url),
+                kv_table(&rows),
+            );
             RenderedView::with_keyboard(
-                lines.join("\n"),
-                keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
+                html,
+                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
             )
         }
         EventPayload::NewReplies {
@@ -361,55 +426,65 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             view_url,
             posts,
         } => {
-            let mut lines = vec![
-                format!("💬 <b>Новые ответы · тема {thread_id}</b>"),
-                title_link(title, view_url),
-            ];
-            if posts.len() == 1 {
+            let header = format!(
+                "<h3>{} · {thread_id}</h3><p>{}</p>",
+                lang.pick("Новые ответы", "New replies"),
+                title_link(title, view_url)
+            );
+            let body = if posts.len() == 1 {
                 if let Some(post) = posts.first() {
-                    lines.push(format!(
-                        "Автор: <b>{}</b> · <code>{}</code>",
+                    let meta = format!(
+                        "<p>{}: <b>{}</b> · <code>{}</code></p>",
+                        lang.pick("Автор", "Author"),
                         html_escape(&post.username),
                         fmt_short_msk(Some(post.post_date))
-                    ));
-                    if !post.text.trim().is_empty() {
-                        lines.push(String::new());
-                        let used = utf16_len(&lines.join("\n"));
-                        let budget = TELEGRAM_SAFE_BUDGET_UTF16.saturating_sub(used + 50);
-                        lines.push(render_blockquote(&post.text, budget));
+                    );
+                    if post.text.trim().is_empty() {
+                        meta
+                    } else {
+                        let used = utf16_len(&header).saturating_add(utf16_len(&meta));
+                        let budget = RICH_SAFE_BUDGET_UTF16.saturating_sub(used + 100);
+                        format!("{meta}{}", render_post_block(&post.text, lang, budget))
                     }
+                } else {
+                    String::new()
                 }
             } else {
-                if posts.len() > DIGEST_MAX_SHOWN {
-                    lines.push(format!(
-                        "Сообщений: <b>{}</b> (показаны последние {DIGEST_MAX_SHOWN})",
-                        posts.len()
-                    ));
-                } else {
-                    lines.push(format!("Сообщений: <b>{}</b>", posts.len()));
-                }
-                lines.push(String::new());
-                let header_units = utf16_len(&lines.join("\n"));
-                let shown = posts.len().clamp(1, DIGEST_MAX_SHOWN);
-                let per_post_budget = TELEGRAM_SAFE_BUDGET_UTF16
-                    .saturating_sub(header_units)
-                    .checked_div(shown)
-                    .unwrap_or(120)
-                    .saturating_sub(90)
-                    .max(60);
-                for post in posts.iter().rev().take(DIGEST_MAX_SHOWN) {
-                    let text = truncate_chars(&post.text, DIGEST_TEXT_CHARS);
-                    lines.push(format!(
-                        "• <b>{}</b> (<code>{}</code>)\n{}",
-                        html_escape(&post.username),
-                        fmt_short_msk(Some(post.post_date)),
-                        render_blockquote(&text, per_post_budget)
-                    ));
-                }
-            }
+                let count_line = format!(
+                    "<p>{}: <b>{}</b></p>",
+                    lang.pick("Сообщений", "Messages"),
+                    posts.len()
+                );
+                let used = utf16_len(&header).saturating_add(utf16_len(&count_line));
+                let per_post_budget = RICH_SAFE_BUDGET_UTF16
+                    .saturating_sub(used)
+                    .checked_div(posts.len().max(1))
+                    .unwrap_or(200)
+                    .saturating_sub(140)
+                    .max(80);
+                let items = posts
+                    .iter()
+                    .rev()
+                    .map(|post| {
+                        let text = truncate_chars(&post.text, DIGEST_TEXT_CHARS);
+                        let summary = format!(
+                            "{} · {}",
+                            html_escape(&post.username),
+                            fmt_short_msk(Some(post.post_date))
+                        );
+                        format!(
+                            "<details><summary>{summary}</summary><blockquote>{}</blockquote></details>",
+                            html_escape_limited(&text, per_post_budget)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                format!("{count_line}{items}")
+            };
+            let html = format!("{header}{body}");
             RenderedView::with_keyboard(
-                lines.join("\n"),
-                keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
+                html,
+                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
             )
         }
         EventPayload::NewThread {
@@ -421,200 +496,276 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             text,
             ..
         } => {
-            let mut lines = vec![
-                format!("🆕 <b>Новая тема · {}</b>", html_escape(forum_title)),
+            let header = format!(
+                "<h3>{} · {}</h3><p>{}</p><p>{}: <b>{}</b> · <code>{}</code></p>",
+                lang.pick("Новая тема", "New thread"),
+                html_escape(forum_title),
                 title_link(title, view_url),
-                format!(
-                    "Автор: <b>{}</b> · <code>{}</code>",
-                    html_escape(username),
-                    fmt_hm_msk(Some(*created_at))
-                ),
-            ];
-            if !text.trim().is_empty() {
-                lines.push(String::new());
-                let used = utf16_len(&lines.join("\n"));
-                let budget = TELEGRAM_SAFE_BUDGET_UTF16.saturating_sub(used + 50);
-                lines.push(render_blockquote(text, budget));
-            }
+                lang.pick("Автор", "Author"),
+                html_escape(username),
+                fmt_hm_msk(Some(*created_at))
+            );
+            let html = if text.trim().is_empty() {
+                header
+            } else {
+                let budget = RICH_SAFE_BUDGET_UTF16.saturating_sub(utf16_len(&header) + 120);
+                format!("{header}{}", render_post_block(text, lang, budget))
+            };
             RenderedView::with_keyboard(
-                lines.join("\n"),
-                keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
+                html,
+                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
             )
         }
     }
 }
 
-/// Main menu view.
+/// Main control panel view.
 #[must_use]
 pub fn render_menu(data: &MenuData, now: i64) -> RenderedView {
+    let lang = data.lang;
     let state = if data.paused {
-        "⏸ пауза"
+        lang.pick("пауза", "paused")
     } else {
-        "🟢 работает"
+        lang.pick("работает", "running")
     };
-    let mut lines = vec![
-        format!("<b>lolz-bot</b> · {state}"),
+    let mut parts = vec![
+        format!("<h3>lolz-bot · {state}</h3>"),
         format!(
-            "Разделы: <b>{}</b> · подписки: <b>{}</b> · в очереди: <b>{}</b>",
-            data.forums, data.subscriptions, data.pending_events
+            "<p>{}: <b>{}</b> · {}: <b>{}</b> · {}: <b>{}</b></p>",
+            lang.pick("Разделы", "Forums"),
+            data.forums,
+            lang.pick("подписки", "subscriptions"),
+            data.subscriptions,
+            lang.pick("в очереди", "queued"),
+            data.pending_events
         ),
     ];
     if data.bump_threads.is_empty() {
-        lines.push(String::new());
-        lines.push("Автобамп не настроен: <code>/bump add &lt;ссылка или id&gt;</code>".to_owned());
+        parts.push(format!(
+            "<p>{}: <code>/bump add &lt;url|id&gt;</code></p>",
+            lang.pick("Автобамп не настроен", "Auto-bump not configured")
+        ));
     } else {
-        for view in &data.bump_threads {
-            lines.push(String::new());
-            let heading = if view.title.is_empty() {
-                format!("<b>Тема {}</b>", view.thread_id)
-            } else {
-                title_link(&view.title, &view.view_url)
-            };
-            lines.push(format!("📌 {heading}"));
-            lines.push(format!(
-                "Позиция: <b>{}</b>\nСледующий бамп: {}",
-                format_position(view.pos, view.live_pos),
-                format_cooldown(view, now)
-            ));
-            if let Some(error) = view.last_error.as_deref().filter(|value| !value.is_empty()) {
-                lines.push(format!("⚠ <code>{}</code>", html_escape(error)));
-            }
-        }
+        let rows = data
+            .bump_threads
+            .iter()
+            .map(|view| {
+                let heading = if view.title.is_empty() {
+                    format!("<b>{} {}</b>", lang.pick("Тема", "Thread"), view.thread_id)
+                } else {
+                    title_link(&truncate_chars(&view.title, 42), &view.view_url)
+                };
+                format!(
+                    "<tr><td>{heading}</td><td>{}</td><td>{}</td></tr>",
+                    format_position(view.pos, view.live_pos, lang),
+                    format_cooldown(view, now, lang)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        parts.push(format!(
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+            lang.pick("Тема", "Thread"),
+            lang.pick("Позиция", "Position"),
+            lang.pick("Следующий бамп", "Next bump"),
+        ));
     }
     let mut updated = Vec::new();
     if let Some(track_at) = data.last_track_at {
         updated.push(format!(
-            "трекер <code>{}</code>",
+            "{} <code>{}</code>",
+            lang.pick("трекер", "tracker"),
             fmt_short_msk(Some(track_at))
         ));
     }
     if data.subscriptions > 0 {
         if let Some(poll_at) = data.last_poll_at {
             updated.push(format!(
-                "подписки <code>{}</code>",
+                "{} <code>{}</code>",
+                lang.pick("подписки", "poller"),
                 fmt_short_msk(Some(poll_at))
             ));
         }
     }
     if !updated.is_empty() {
-        lines.push(String::new());
-        lines.push(format!("Обновлено: {}", updated.join(" · ")));
+        parts.push(format!(
+            "<p>{}: {}</p>",
+            lang.pick("Обновлено", "Updated"),
+            updated.join(" · ")
+        ));
     }
     if let Some(error) = data.last_error.as_deref().filter(|value| !value.is_empty()) {
-        lines.push(format!("⚠ Ошибка: <code>{}</code>", html_escape(error)));
+        parts.push(format!(
+            "<p>{}: <code>{}</code></p>",
+            lang.pick("Ошибка", "Error"),
+            html_escape(error)
+        ));
     }
 
-    let mut rows = vec![vec![
-        callback_button("Мои темы", Callback::Positions.encode()),
-        callback_button("Подписки", Callback::Subscriptions.encode()),
+    let mut kb = vec![vec![
+        callback_button(
+            lang.pick("Мои темы", "My threads"),
+            Callback::Positions.encode(),
+        ),
+        callback_button(
+            lang.pick("Подписки", "Subscriptions"),
+            Callback::Subscriptions.encode(),
+        ),
     ]];
     if let Some(forum_id) = data.default_forum {
-        rows.push(vec![
-            callback_button("Топ бамперов", Callback::Top(forum_id).encode()),
-            callback_button("Последние бампы", Callback::RecentBumps(forum_id).encode()),
+        kb.push(vec![
+            callback_button(
+                lang.pick("Топ бамперов", "Top bumpers"),
+                Callback::Top(forum_id).encode(),
+            ),
+            callback_button(
+                lang.pick("Последние бампы", "Recent bumps"),
+                Callback::RecentBumps(forum_id).encode(),
+            ),
         ]);
     }
-    rows.push(vec![
-        callback_button("Разделы", Callback::Forums.encode()),
-        callback_button("Автобамп", Callback::BumpList.encode()),
+    kb.push(vec![
+        callback_button(lang.pick("Разделы", "Forums"), Callback::Forums.encode()),
+        callback_button(
+            lang.pick("Автобамп", "Auto-bump"),
+            Callback::BumpList.encode(),
+        ),
     ]);
-    rows.push(vec![
-        callback_button("Настройки", Callback::Settings.encode()),
-        callback_button("Статус", Callback::Status.encode()),
+    kb.push(vec![
+        callback_button(
+            lang.pick("Настройки", "Settings"),
+            Callback::Settings.encode(),
+        ),
+        callback_button(lang.pick("Статус", "Status"), Callback::Status.encode()),
     ]);
-    rows.push(vec![callback_button(
-        if data.paused {
-            "▶ Возобновить"
-        } else {
-            "⏸ Пауза"
-        },
-        Callback::TogglePause.encode(),
-    )]);
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+    let pause_btn = if data.paused {
+        success_callback_button(
+            lang.pick("Возобновить", "Resume"),
+            Callback::TogglePause.encode(),
+        )
+    } else {
+        callback_button(lang.pick("Пауза", "Pause"), Callback::TogglePause.encode())
+    };
+    kb.push(vec![pause_btn, lang_btn(lang)]);
+    RenderedView::with_keyboard(parts.join(""), keyboard(kb))
 }
 
 /// Positions and bump state view.
 #[must_use]
 pub fn render_positions(data: &MenuData, now: i64) -> RenderedView {
-    let mut lines = vec!["<b>📊 Мои темы</b>".to_owned()];
+    let lang = data.lang;
+    let mut html = format!("<h3>{}</h3>", lang.pick("Мои темы", "My threads"));
     if data.bump_threads.is_empty() {
-        lines.push(
-            "Темы для автобампа не добавлены: <code>/bump add &lt;ссылка или id&gt;</code>"
-                .to_owned(),
-        );
-    }
-    for view in &data.bump_threads {
-        lines.push(String::new());
-        let heading = if view.title.is_empty() {
-            format!("<b>Тема {}</b>", view.thread_id)
-        } else {
-            title_link(&view.title, &view.view_url)
-        };
-        lines.push(format!("📌 {heading}"));
-        lines.push(format!(
-            "Позиция: <b>{}</b> · ID: <code>{}</code>",
-            format_position(view.pos, view.live_pos),
-            view.thread_id
+        html.push_str(&format!(
+            "<p>{}: <code>/bump add &lt;url|id&gt;</code></p>",
+            lang.pick(
+                "Темы для автобампа не добавлены",
+                "No auto-bump threads configured"
+            )
         ));
-        lines.push(format!(
-            "Последний бамп: <code>{}</code>",
-            fmt_datetime_msk(view.last_bump_at)
+    } else {
+        let rows = data
+            .bump_threads
+            .iter()
+            .map(|view| {
+                let heading = if view.title.is_empty() {
+                    format!("<code>{}</code>", view.thread_id)
+                } else {
+                    title_link(&truncate_chars(&view.title, 40), &view.view_url)
+                };
+                format!(
+                    "<tr><td>{heading}</td><td><b>{}</b></td><td><code>{}</code></td><td>{}</td></tr>",
+                    format_position(view.pos, view.live_pos, lang),
+                    fmt_short_msk(view.last_bump_at),
+                    format_cooldown(view, now, lang)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        html.push_str(&format!(
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{rows}</tbody></table>",
+            lang.pick("Тема", "Thread"),
+            lang.pick("Позиция", "Pos"),
+            lang.pick("Бамп", "Last"),
+            lang.pick("Следующий", "Next"),
         ));
-        lines.push(format!("Следующий бамп: {}", format_cooldown(view, now)));
     }
-    let rows = vec![vec![
-        callback_button("🔄 Обновить", Callback::Positions.encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
+    let kb = vec![vec![
+        refresh_btn(Callback::Positions.encode(), lang),
+        menu_btn(lang),
     ]];
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+    RenderedView::with_keyboard(html, keyboard(kb))
 }
 
-/// Top bumpers view.
+/// Top bumpers table view.
 #[must_use]
 pub fn render_top(
     forum_id: i64,
     forums: &[TrackedForum],
     rows: &[TopBumper],
     days: i64,
+    lang: Lang,
 ) -> RenderedView {
     let title = forums
         .iter()
         .find(|forum| forum.forum_id == forum_id)
         .map(|forum| format!("{} ({})", forum.title, forum.forum_id))
-        .unwrap_or_else(|| format!("раздел {forum_id}"));
-    let mut lines = vec![format!(
-        "<b>🏆 Топ бамперов · {}</b> ({days} дн.)",
-        html_escape(&title)
-    )];
+        .unwrap_or_else(|| format!("forum {forum_id}"));
+    let mut html = format!(
+        "<h3>{} · {} ({days}{})</h3>",
+        lang.pick("Топ бамперов", "Top bumpers"),
+        html_escape(&title),
+        lang.pick(" дн.", "d")
+    );
     if rows.is_empty() {
-        lines
-            .push("Пока нет данных: трекер фиксирует бампы после первых циклов опроса.".to_owned());
-    }
-    for (index, row) in rows.iter().enumerate() {
-        let interval = row.min_interval_sec.or_else(|| {
-            row.avg_interval_sec
-                .filter(|value| *value > 0.0)
-                .map(|value| value.round() as i64)
-        });
-        let cooldown = match interval {
-            Some(seconds) => format!(
-                "{} ({})",
-                format_duration_ru(Some(seconds)),
-                guess_cooldown_label(Some(seconds))
-            ),
-            None => "н/д".to_owned(),
-        };
-        let position = row
-            .best_pos
-            .map(|pos| format!("#{pos}"))
-            .unwrap_or_else(|| "н/д".to_owned());
-        lines.push(format!(
-            "{}. <b>{}</b>: <b>{}</b> бамп. · КД <code>{}</code> · поз. {position} · <code>{}</code>",
-            index.saturating_add(1),
-            html_escape(&row.username),
-            row.bump_count,
-            cooldown,
-            fmt_short_msk(Some(row.last_bump_ts))
+        html.push_str(&format!(
+            "<p>{}</p>",
+            lang.pick(
+                "Пока нет данных: трекер фиксирует бампы после первых циклов опроса.",
+                "No data yet: bumps are recorded after the first polling cycles."
+            )
+        ));
+    } else {
+        let body = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let interval = row.min_interval_sec.or_else(|| {
+                    row.avg_interval_sec
+                        .filter(|value| *value > 0.0)
+                        .map(|value| value.round() as i64)
+                });
+                let cooldown = interval.map_or_else(
+                    || "-".to_owned(),
+                    |seconds| {
+                        format!(
+                            "{} ({})",
+                            format_duration(Some(seconds), lang),
+                            guess_cooldown_label(Some(seconds), lang)
+                        )
+                    },
+                );
+                let position = row
+                    .best_pos
+                    .map_or_else(|| "-".to_owned(), |pos| format!("#{pos}"));
+                format!(
+                    "<tr><td>{}</td><td><b>{}</b></td><td>{}</td><td><code>{}</code></td><td>{position}</td><td><code>{}</code></td></tr>",
+                    index.saturating_add(1),
+                    html_escape(&row.username),
+                    row.bump_count,
+                    cooldown,
+                    fmt_short_msk(Some(row.last_bump_ts))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        html.push_str(&format!(
+            "<table><thead><tr><th>#</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+            lang.pick("Юзер", "User"),
+            lang.pick("Бампы", "Bumps"),
+            lang.pick("КД", "CD"),
+            lang.pick("Поз.", "Pos"),
+            lang.pick("Когда", "Last"),
         ));
     }
     let mut rows_kb = Vec::new();
@@ -623,67 +774,84 @@ pub fn render_top(
             chunk
                 .iter()
                 .map(|forum| {
-                    let mark = if forum.forum_id == forum_id {
-                        "• "
+                    let label = truncate_chars(&forum.title, 18);
+                    let data = Callback::Top(forum.forum_id).encode();
+                    if forum.forum_id == forum_id {
+                        primary_callback_button(label, data)
                     } else {
-                        ""
-                    };
-                    callback_button(
-                        format!("{mark}{}", truncate_chars(&forum.title, 18)),
-                        Callback::Top(forum.forum_id).encode(),
-                    )
+                        callback_button(label, data)
+                    }
                 })
                 .collect(),
         );
     }
     rows_kb.push(vec![
-        callback_button("🔄 Обновить", Callback::Top(forum_id).encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
+        refresh_btn(Callback::Top(forum_id).encode(), lang),
+        menu_btn(lang),
     ]);
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows_kb))
+    RenderedView::with_keyboard(html, keyboard(rows_kb))
 }
 
-/// Recent bumps view.
+/// Recent bumps table view.
 #[must_use]
 pub fn render_recent_bumps(
     forum_id: i64,
     forums: &[TrackedForum],
     rows: &[RecentBump],
+    lang: Lang,
 ) -> RenderedView {
     let title = forums
         .iter()
         .find(|forum| forum.forum_id == forum_id)
         .map(|forum| format!("{} ({})", forum.title, forum.forum_id))
-        .unwrap_or_else(|| format!("раздел {forum_id}"));
-    let mut lines = vec![format!(
-        "<b>⏱ Последние бампы · {}</b>",
+        .unwrap_or_else(|| format!("forum {forum_id}"));
+    let mut html = format!(
+        "<h3>{} · {}</h3>",
+        lang.pick("Последние бампы", "Recent bumps"),
         html_escape(&title)
-    )];
+    );
     if rows.is_empty() {
-        lines.push("Бампы ещё не зафиксированы.".to_owned());
-    }
-    for row in rows {
-        let mut pos = format!("#{}", row.pos_after);
-        if let Some(before) = row.pos_before {
-            if before != row.pos_after {
-                pos.push_str(&format!("←#{before}"));
-            }
-        }
-        let interval = row
-            .interval_sec
-            .filter(|value| *value > 60)
-            .map(|value| {
+        html.push_str(&format!(
+            "<p>{}</p>",
+            lang.pick("Бампы ещё не зафиксированы.", "No bumps recorded yet.")
+        ));
+    } else {
+        let body = rows
+            .iter()
+            .map(|row| {
+                let mut pos = format!("#{}", row.pos_after);
+                if let Some(before) = row.pos_before {
+                    if before != row.pos_after {
+                        pos.push_str(&format!(" ← #{before}"));
+                    }
+                }
+                let interval = row
+                    .interval_sec
+                    .filter(|value| *value > 60)
+                    .map_or_else(
+                        || "-".to_owned(),
+                        |value| {
+                            format!(
+                                "{} ({})",
+                                format_duration(Some(value), lang),
+                                guess_cooldown_label(Some(value), lang)
+                            )
+                        },
+                    );
                 format!(
-                    " · {} ({})",
-                    format_duration_ru(Some(value)),
-                    guess_cooldown_label(Some(value))
+                    "<tr><td><code>{}</code></td><td><b>{}</b></td><td>{pos}</td><td><code>{interval}</code></td></tr>",
+                    fmt_short_msk(Some(row.bump_ts)),
+                    html_escape(&row.username),
                 )
             })
-            .unwrap_or_default();
-        lines.push(format!(
-            "• <code>{}</code> <b>{}</b> → {pos}{interval}",
-            fmt_short_msk(Some(row.bump_ts)),
-            html_escape(&row.username)
+            .collect::<Vec<_>>()
+            .join("");
+        html.push_str(&format!(
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+            lang.pick("Время", "Time"),
+            lang.pick("Юзер", "User"),
+            lang.pick("Поз.", "Move"),
+            lang.pick("Интервал", "Interval"),
         ));
     }
     let mut rows_kb = Vec::new();
@@ -692,396 +860,544 @@ pub fn render_recent_bumps(
             chunk
                 .iter()
                 .map(|forum| {
-                    let mark = if forum.forum_id == forum_id {
-                        "• "
+                    let label = truncate_chars(&forum.title, 18);
+                    let data = Callback::RecentBumps(forum.forum_id).encode();
+                    if forum.forum_id == forum_id {
+                        primary_callback_button(label, data)
                     } else {
-                        ""
-                    };
-                    callback_button(
-                        format!("{mark}{}", truncate_chars(&forum.title, 18)),
-                        Callback::RecentBumps(forum.forum_id).encode(),
-                    )
+                        callback_button(label, data)
+                    }
                 })
                 .collect(),
         );
     }
     rows_kb.push(vec![
-        callback_button("🔄 Обновить", Callback::RecentBumps(forum_id).encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
+        refresh_btn(Callback::RecentBumps(forum_id).encode(), lang),
+        menu_btn(lang),
     ]);
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows_kb))
+    RenderedView::with_keyboard(html, keyboard(rows_kb))
 }
 
 /// Subscriptions view.
 #[must_use]
-pub fn render_subscriptions(subs: &[SubscriptionView]) -> RenderedView {
-    let mut lines = vec!["<b>🔔 Подписки на темы</b>".to_owned()];
-    if subs.is_empty() {
-        lines.push(
-            "Подписок нет.\nДобавить тему: <code>/watch &lt;ссылка или id&gt;</code>\nСледить за новыми темами в разделе: /forums"
-                .to_owned(),
-        );
-    }
+pub fn render_subscriptions(subs: &[SubscriptionView], lang: Lang) -> RenderedView {
+    let mut html = format!(
+        "<h3>{}</h3>",
+        lang.pick("Подписки на темы", "Thread subscriptions")
+    );
     let mut rows = Vec::new();
-    for item in subs {
-        let heading = if item.title.is_empty() {
-            format!("<b>Тема {}</b>", item.subscription.thread_id)
-        } else {
-            title_link(&item.title, &item.view_url)
-        };
-        lines.push(String::new());
-        lines.push(format!(
-            "• {heading}\nID: <code>{}</code> · события: {}",
-            item.subscription.thread_id,
-            item.subscription.events().label_ru()
+    if subs.is_empty() {
+        html.push_str(&format!(
+            "<p>{}</p><p><code>/watch &lt;url|id&gt;</code></p>",
+            lang.pick("Подписок нет.", "No subscriptions yet.")
         ));
-        rows.push(vec![callback_button(
-            format!("Отписаться от {}", item.subscription.thread_id),
-            Callback::ToggleWatch(item.subscription.thread_id).encode(),
-        )]);
+    } else {
+        let mut table_rows = Vec::new();
+        for item in subs {
+            let heading = if item.title.is_empty() {
+                format!("<code>{}</code>", item.subscription.thread_id)
+            } else {
+                title_link(&truncate_chars(&item.title, 44), &item.view_url)
+            };
+            let candidate = format!(
+                "<tr><td>{heading}</td><td><code>{}</code></td><td>{}</td></tr>",
+                item.subscription.thread_id,
+                item.subscription.events().label(lang)
+            );
+            if utf16_len(&html)
+                .saturating_add(utf16_len(&candidate))
+                .saturating_add(200)
+                > RICH_TEXT_LIMIT_UTF16
+            {
+                break;
+            }
+            table_rows.push(candidate);
+            rows.push(vec![danger_callback_button(
+                format!(
+                    "{} {}",
+                    lang.pick("Отписаться от", "Unwatch"),
+                    item.subscription.thread_id
+                ),
+                Callback::ToggleWatch(item.subscription.thread_id).encode(),
+            )]);
+        }
+        html.push_str(&format!(
+            "<table><thead><tr><th>{}</th><th>ID</th><th>{}</th></tr></thead><tbody>{}</tbody></table>",
+            lang.pick("Тема", "Thread"),
+            lang.pick("События", "Events"),
+            table_rows.join("")
+        ));
     }
     rows.push(vec![
-        callback_button("🔄 Обновить", Callback::Subscriptions.encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
+        refresh_btn(Callback::Subscriptions.encode(), lang),
+        menu_btn(lang),
     ]);
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+    RenderedView::with_keyboard(html, keyboard(rows))
 }
 
 /// Tracked forums view.
 #[must_use]
-pub fn render_forums(forums: &[TrackedForum]) -> RenderedView {
-    let mut lines = vec!["<b>🗂 Разделы</b>".to_owned()];
-    if forums.is_empty() {
-        lines.push("Разделы не добавлены: <code>/forums add &lt;id&gt;</code>".to_owned());
-    }
+pub fn render_forums(forums: &[TrackedForum], lang: Lang) -> RenderedView {
+    let mut html = format!("<h3>{}</h3>", lang.pick("Разделы", "Tracked forums"));
     let mut rows = Vec::new();
-    let mut extra_blocks = Vec::new();
-    for forum in forums {
-        let mode = forum
-            .mode()
-            .map(|value| value.label_ru())
-            .unwrap_or("ошибка");
-        let new_label = if forum.watches_new() {
-            "вкл"
-        } else {
-            "выкл"
-        };
-        let title = if forum.title.is_empty() {
-            format!("Раздел {}", forum.forum_id)
-        } else {
-            forum.title.clone()
-        };
-        extra_blocks.push(format!(
-            "\n<b>{}</b> (<code>{}</code>)\nБампы: <b>{mode}</b> · новые темы: <b>{new_label}</b>",
-            html_escape(&title),
-            forum.forum_id
+    if forums.is_empty() {
+        html.push_str(&format!(
+            "<p>{}: <code>/forums add &lt;id&gt;</code></p>",
+            lang.pick("Разделы не добавлены", "No forums added")
         ));
-        rows.push(vec![
-            callback_button(
-                format!("Бампы {}: {mode}", forum.forum_id),
-                Callback::CycleForumAlert(forum.forum_id).encode(),
-            ),
-            callback_button(
-                format!("Новые {}: {new_label}", forum.forum_id),
-                Callback::ToggleForumNew(forum.forum_id).encode(),
-            ),
-        ]);
-        rows.push(vec![callback_button(
-            format!("Убрать раздел {}", forum.forum_id),
-            Callback::RemoveForum(forum.forum_id).encode(),
-        )]);
+    } else {
+        let table_rows = forums
+            .iter()
+            .map(|forum| {
+                let mode = forum
+                    .mode()
+                    .map(|value| value.label(lang))
+                    .unwrap_or(lang.pick("ошибка", "error"));
+                let new_label = if forum.watches_new() {
+                    lang.pick("вкл", "on")
+                } else {
+                    lang.pick("выкл", "off")
+                };
+                let title = if forum.title.is_empty() {
+                    format!("{} {}", lang.pick("Раздел", "Forum"), forum.forum_id)
+                } else {
+                    forum.title.clone()
+                };
+                let bump_btn = callback_button(
+                    format!("{} {}: {mode}", lang.pick("Бампы", "Bumps"), forum.forum_id),
+                    Callback::CycleForumAlert(forum.forum_id).encode(),
+                );
+                let new_btn = if forum.watches_new() {
+                    success_callback_button(
+                        format!(
+                            "{} {}: {new_label}",
+                            lang.pick("Новые", "New"),
+                            forum.forum_id
+                        ),
+                        Callback::ToggleForumNew(forum.forum_id).encode(),
+                    )
+                } else {
+                    callback_button(
+                        format!(
+                            "{} {}: {new_label}",
+                            lang.pick("Новые", "New"),
+                            forum.forum_id
+                        ),
+                        Callback::ToggleForumNew(forum.forum_id).encode(),
+                    )
+                };
+                rows.push(vec![bump_btn, new_btn]);
+                rows.push(vec![danger_callback_button(
+                    format!(
+                        "{} {}",
+                        lang.pick("Убрать раздел", "Remove forum"),
+                        forum.forum_id
+                    ),
+                    Callback::RemoveForum(forum.forum_id).encode(),
+                )]);
+                format!(
+                    "<tr><td><b>{}</b></td><td><code>{}</code></td><td>{mode}</td><td>{new_label}</td></tr>",
+                    html_escape(&title),
+                    forum.forum_id
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        html.push_str(&format!(
+            "<table><thead><tr><th>{}</th><th>ID</th><th>{}</th><th>{}</th></tr></thead><tbody>{table_rows}</tbody></table>",
+            lang.pick("Раздел", "Forum"),
+            lang.pick("Бампы", "Bumps"),
+            lang.pick("Новые", "New"),
+        ));
     }
-    append_lines_within_limit(&mut lines, extra_blocks, "\nИ ещё разделов");
-    lines.push(String::new());
-    lines.push(
-        "Добавить раздел: <code>/forums add &lt;id&gt;</code>\n\
-         Новые темы: <code>/forums new &lt;id&gt; on|off</code>\n\
-         Бампы: <code>/forums alert &lt;id&gt; off|above|all</code>"
-            .to_owned(),
+    html.push_str(
+        "<p><code>/forums add &lt;id&gt;</code> · <code>/forums new &lt;id&gt; on|off</code> · <code>/forums alert &lt;id&gt; off|above|all</code></p>",
     );
     rows.push(vec![
-        callback_button("🔄 Обновить", Callback::Forums.encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
+        refresh_btn(Callback::Forums.encode(), lang),
+        menu_btn(lang),
     ]);
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+    RenderedView::with_keyboard(html, keyboard(rows))
 }
 
 /// Settings view.
 #[must_use]
 pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
+    let lang = settings.lang;
     let quiet = settings
         .quiet_hours
         .map_or_else(|| "off".to_owned(), QuietHours::format);
-    let text = format!(
-        "<b>⚙ Настройки</b>\n\n\
-         <code>sub_poll_interval_sec</code> = <b>{}</b> (опрос подписок, сек)\n\
-         <code>track_interval_sec</code> = <b>{}</b> (опрос разделов, сек)\n\
-         <code>track_pages</code> = <b>{}</b> (страниц на раздел)\n\
-         <code>bump_poll_interval_sec</code> = <b>{}</b> (перепроверка КД, сек)\n\
-         <code>quiet_hours</code> = <b>{}</b> (тихие часы, МСК)\n\
-         <code>paused</code> = <b>{}</b>\n\n\
-         Изменить: <code>/settings set &lt;ключ&gt; &lt;значение&gt;</code>\n\
-         Пример: <code>/settings set quiet_hours 23:00-09:00</code>",
-        settings.sub_poll_interval_sec,
-        settings.track_interval_sec,
-        settings.track_pages,
-        settings.bump_poll_interval_sec,
-        quiet,
-        if settings.paused { "1" } else { "0" },
+    let rows = [
+        (
+            "sub_poll_interval_sec",
+            format!("<b>{}</b>", settings.sub_poll_interval_sec),
+            lang.pick("опрос подписок, сек", "subscription poll, sec"),
+        ),
+        (
+            "track_interval_sec",
+            format!("<b>{}</b>", settings.track_interval_sec),
+            lang.pick("опрос разделов, сек", "forum tracker, sec"),
+        ),
+        (
+            "track_pages",
+            format!("<b>{}</b>", settings.track_pages),
+            lang.pick("страниц на раздел", "pages per forum"),
+        ),
+        (
+            "bump_poll_interval_sec",
+            format!("<b>{}</b>", settings.bump_poll_interval_sec),
+            lang.pick("перепроверка КД, сек", "cooldown re-check, sec"),
+        ),
+        (
+            "quiet_hours",
+            format!("<code>{quiet}</code>"),
+            lang.pick("тихие часы, МСК", "quiet hours, MSK"),
+        ),
+        (
+            "paused",
+            format!("<b>{}</b>", if settings.paused { "1" } else { "0" }),
+            lang.pick("пауза уведомлений", "notifications paused"),
+        ),
+        (
+            "lang",
+            format!("<code>{}</code>", lang.as_str()),
+            lang.pick("язык интерфейса", "interface language"),
+        ),
+    ];
+    let body = rows
+        .iter()
+        .map(|(k, v, d)| format!("<tr><td><code>{k}</code></td><td>{v}</td><td>{d}</td></tr>"))
+        .collect::<Vec<_>>()
+        .join("");
+    let html = format!(
+        "<h3>{}</h3><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table><p>{}: <code>/settings set &lt;key&gt; &lt;value&gt;</code></p>",
+        lang.pick("Настройки", "Settings"),
+        lang.pick("Ключ", "Key"),
+        lang.pick("Значение", "Value"),
+        lang.pick("Описание", "Note"),
+        lang.pick("Изменить", "Update"),
     );
-    let rows = vec![vec![
-        callback_button("🔄 Обновить", Callback::Settings.encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
-    ]];
-    RenderedView::with_keyboard(text, keyboard(rows))
+    let kb = vec![
+        vec![lang_btn(lang)],
+        vec![
+            refresh_btn(Callback::Settings.encode(), lang),
+            menu_btn(lang),
+        ],
+    ];
+    RenderedView::with_keyboard(html, keyboard(kb))
 }
 
 /// Auto-bump threads list view.
 #[must_use]
-pub fn render_bump_list(threads: &[BumpThreadView], now: i64) -> RenderedView {
-    let mut lines = vec!["<b>🚀 Автобамп</b>".to_owned()];
-    if threads.is_empty() {
-        lines.push("Темы не добавлены: <code>/bump add &lt;ссылка или id&gt;</code>".to_owned());
-    }
+pub fn render_bump_list(threads: &[BumpThreadView], now: i64, lang: Lang) -> RenderedView {
+    let mut html = format!("<h3>{}</h3>", lang.pick("Автобамп", "Auto-bump"));
     let mut rows = Vec::new();
-    for view in threads {
-        let heading = if view.title.is_empty() {
-            format!("<b>Тема {}</b>", view.thread_id)
-        } else {
-            title_link(&view.title, &view.view_url)
-        };
-        lines.push(String::new());
-        lines.push(format!(
-            "• {heading}\nID: <code>{}</code> · следующий бамп: {}",
-            view.thread_id,
-            format_cooldown(view, now)
+    if threads.is_empty() {
+        html.push_str(&format!(
+            "<p>{}: <code>/bump add &lt;url|id&gt;</code></p>",
+            lang.pick("Темы не добавлены", "No threads added")
         ));
-        rows.push(vec![callback_button(
-            format!("Убрать {}", view.thread_id),
-            Callback::RemoveBumpThread(view.thread_id).encode(),
-        )]);
+    } else {
+        let table_rows = threads
+            .iter()
+            .map(|view| {
+                let heading = if view.title.is_empty() {
+                    format!("<code>{}</code>", view.thread_id)
+                } else {
+                    title_link(&truncate_chars(&view.title, 42), &view.view_url)
+                };
+                rows.push(vec![danger_callback_button(
+                    format!("{} {}", lang.pick("Убрать", "Remove"), view.thread_id),
+                    Callback::RemoveBumpThread(view.thread_id).encode(),
+                )]);
+                format!(
+                    "<tr><td>{heading}</td><td><code>{}</code></td><td>{}</td></tr>",
+                    view.thread_id,
+                    format_cooldown(view, now, lang)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        html.push_str(&format!(
+            "<table><thead><tr><th>{}</th><th>ID</th><th>{}</th></tr></thead><tbody>{table_rows}</tbody></table>",
+            lang.pick("Тема", "Thread"),
+            lang.pick("Следующий бамп", "Next bump"),
+        ));
     }
-    lines.push(String::new());
-    lines.push(
-        "Добавить: <code>/bump add &lt;ссылка или id&gt;</code>\n\
-         Убрать: <code>/bump remove &lt;ссылка или id&gt;</code>\n\
-         Поднять сейчас: <code>/bump now &lt;ссылка или id&gt;</code>"
-            .to_owned(),
-    );
+    html.push_str("<p><code>/bump add|remove|now &lt;url|id&gt;</code></p>");
     rows.push(vec![
-        callback_button("🔄 Обновить", Callback::BumpList.encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
+        refresh_btn(Callback::BumpList.encode(), lang),
+        menu_btn(lang),
     ]);
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+    RenderedView::with_keyboard(html, keyboard(rows))
 }
 
 /// Service status view.
 #[must_use]
 pub fn render_status(data: &StatusData) -> RenderedView {
+    let lang = data.settings.lang;
     let quiet = data
         .settings
         .quiet_hours
         .map_or_else(|| "off".to_owned(), QuietHours::format);
-    let error = |value: &Option<String>| -> String {
+    let none = lang.pick("нет", "none");
+    let err = |value: &Option<String>| -> String {
         value
             .as_deref()
             .filter(|text| !text.is_empty())
-            .map(html_escape)
-            .unwrap_or_else(|| "нет".to_owned())
+            .map(|text| format!("<code>{}</code>", html_escape(text)))
+            .unwrap_or_else(|| none.to_owned())
     };
-    let text = format!(
-        "<b>Статус</b>\n\n\
-         Пауза: <b>{}</b> · тихие часы: <code>{quiet}</code>\n\
-         Разделы: <b>{}</b> · подписки: <b>{}</b> · автобамп: <b>{}</b>\n\
-         В очереди: <b>{}</b> · TG offset: <code>{}</code>\n\n\
-         Трекер: <code>{}</code>\n\
-         Опрос подписок: <code>{}</code>\n\n\
-         Ошибки:\n\
-         • трекер: <code>{}</code>\n\
-         • подписки: <code>{}</code>\n\
-         • бампер: <code>{}</code>",
-        if data.settings.paused {
-            "да"
-        } else {
-            "нет"
-        },
-        data.forums,
-        data.subscriptions,
-        data.bump_threads,
-        data.pending_events,
-        data.tg_offset,
-        fmt_datetime_msk(data.last_track_at),
-        fmt_datetime_msk(data.last_poll_at),
-        error(&data.last_track_error),
-        error(&data.last_poll_error),
-        error(&data.last_bump_error),
+    let rows = [
+        (
+            lang.pick("Пауза", "Paused"),
+            format!(
+                "<b>{}</b>",
+                if data.settings.paused {
+                    lang.pick("да", "yes")
+                } else {
+                    lang.pick("нет", "no")
+                }
+            ),
+        ),
+        (
+            lang.pick("Тихие часы", "Quiet hours"),
+            format!("<code>{quiet}</code>"),
+        ),
+        (
+            lang.pick("Язык", "Language"),
+            format!("<code>{}</code>", lang.as_str()),
+        ),
+        (
+            lang.pick("Разделы / подписки / автобамп", "Forums / subs / auto-bump"),
+            format!(
+                "<b>{}</b> / <b>{}</b> / <b>{}</b>",
+                data.forums, data.subscriptions, data.bump_threads
+            ),
+        ),
+        (
+            lang.pick("Очередь outbox", "Outbox queue"),
+            format!("<b>{}</b>", data.pending_events),
+        ),
+        ("TG offset", format!("<code>{}</code>", data.tg_offset)),
+        (
+            lang.pick("Трекер", "Tracker"),
+            format!("<code>{}</code>", fmt_datetime_msk(data.last_track_at)),
+        ),
+        (
+            lang.pick("Опрос подписок", "Poller"),
+            format!("<code>{}</code>", fmt_datetime_msk(data.last_poll_at)),
+        ),
+        (
+            lang.pick("Ошибка трекера", "Tracker error"),
+            err(&data.last_track_error),
+        ),
+        (
+            lang.pick("Ошибка подписок", "Poller error"),
+            err(&data.last_poll_error),
+        ),
+        (
+            lang.pick("Ошибка бампера", "Bumper error"),
+            err(&data.last_bump_error),
+        ),
+    ];
+    let html = format!(
+        "<h3>{}</h3>{}",
+        lang.pick("Статус", "Status"),
+        kv_table(&rows)
     );
-    let rows = vec![vec![
-        callback_button("🔄 Обновить", Callback::Status.encode()),
-        callback_button("🏠 Меню", Callback::Menu.encode()),
+    let kb = vec![vec![
+        refresh_btn(Callback::Status.encode(), lang),
+        menu_btn(lang),
     ]];
-    RenderedView::with_keyboard(text, keyboard(rows))
-}
-
-/// Thread card data.
-#[derive(Clone, Debug)]
-pub struct ThreadCard {
-    /// Live thread info.
-    pub info: ThreadInfo,
-    /// Watched events, when subscribed.
-    pub watched: Option<WatchEvents>,
-    /// Whether the containing forum is tracked.
-    pub forum_tracked: bool,
-    /// Whether the thread is in the auto-bump list.
-    pub auto_bump: bool,
-    /// Cached listing position.
-    pub pos: Option<i64>,
-    /// Cached live position.
-    pub live_pos: Option<i64>,
+    RenderedView::with_keyboard(html, keyboard(kb))
 }
 
 /// Thread card view.
 #[must_use]
-pub fn render_thread_card(card: &ThreadCard) -> RenderedView {
+pub fn render_thread_card(card: &ThreadCard, lang: Lang) -> RenderedView {
     let info = &card.info;
     let status = if info.sticky {
-        "закреп"
+        lang.pick("закреп", "pinned")
     } else if info.is_open {
-        "открыта"
+        lang.pick("открыта", "open")
     } else {
-        "закрыта"
+        lang.pick("закрыта", "closed")
     };
-    let mut lines = vec![
-        title_link(&info.title, &info.view_url),
-        format!(
-            "ID: <code>{}</code> · раздел <code>{}</code> · {status}",
-            info.thread_id, info.forum_id
+    let mut rows = vec![
+        ("ID", format!("<code>{}</code>", info.thread_id)),
+        (
+            lang.pick("Раздел", "Forum"),
+            format!("<code>{}</code> · {status}", info.forum_id),
         ),
-        format!(
-            "Автор: <b>{}</b> (<code>{}</code>)",
-            html_escape(&info.author_name),
-            info.author_id
+        (
+            lang.pick("Автор", "Author"),
+            format!(
+                "<b>{}</b> (<code>{}</code>)",
+                html_escape(&info.author_name),
+                info.author_id
+            ),
         ),
-        format!(
-            "Ответов: <b>{}</b> · просмотров: <b>{}</b>",
-            info.reply_count, info.view_count
+        (
+            lang.pick("Ответы / просмотры", "Replies / views"),
+            format!("<b>{}</b> / <b>{}</b>", info.reply_count, info.view_count),
         ),
-        format!(
-            "Создана: <code>{}</code>",
-            fmt_datetime_msk(Some(info.post_date))
+        (
+            lang.pick("Создана", "Created"),
+            format!("<code>{}</code>", fmt_datetime_msk(Some(info.post_date))),
         ),
-        format!(
-            "Последний бамп: <code>{}</code>",
-            fmt_datetime_msk(Some(info.last_bump_date))
+        (
+            lang.pick("Последний бамп", "Last bump"),
+            format!(
+                "<code>{}</code>",
+                fmt_datetime_msk(Some(info.last_bump_date))
+            ),
         ),
-        format!(
-            "Последний пост: <code>{}</code>",
-            fmt_datetime_msk(Some(info.last_post_date))
+        (
+            lang.pick("Последний пост", "Last post"),
+            format!(
+                "<code>{}</code>",
+                fmt_datetime_msk(Some(info.last_post_date))
+            ),
         ),
     ];
     if card.forum_tracked {
-        lines.push(format!(
-            "Позиция в разделе: <b>{}</b>",
-            format_position(card.pos, card.live_pos)
+        rows.push((
+            lang.pick("Позиция", "Position"),
+            format!("<b>{}</b>", format_position(card.pos, card.live_pos, lang)),
         ));
     }
-    lines.push(format!(
-        "Подписка: {}",
-        card.watched.map_or("нет", WatchEvents::label_ru)
+    rows.push((
+        lang.pick("Подписка", "Subscription"),
+        card.watched
+            .map_or(lang.pick("нет", "none"), |ev| ev.label(lang))
+            .to_owned(),
     ));
     if card.auto_bump {
-        lines.push(format!(
-            "Автобамп: да · {}",
-            if info.bump_can {
-                "бамп доступен".to_owned()
-            } else {
-                match info.bump_next_available {
-                    Some(next) => format!(
-                        "следующий после <code>{}</code>",
-                        fmt_datetime_msk(Some(next))
-                    ),
-                    None => "недоступен".to_owned(),
-                }
-            }
-        ));
-    }
-    let mut rows = vec![vec![url_button("Открыть тему", info.view_url.clone())]];
-    let mut actions = vec![callback_button(
-        if card.watched.is_some() {
-            "Отписаться"
+        let state = if info.bump_can {
+            format!("<b>{}</b>", lang.pick("доступен", "ready"))
         } else {
-            "Подписаться"
-        },
-        Callback::ToggleWatch(info.thread_id).encode(),
-    )];
+            match info.bump_next_available {
+                Some(next) => format!("<code>{}</code>", fmt_datetime_msk(Some(next))),
+                None => lang.pick("недоступен", "unavailable").to_owned(),
+            }
+        };
+        rows.push((lang.pick("Автобамп", "Auto-bump"), state));
+    }
+    let html = format!(
+        "<h3>{}</h3>{}",
+        title_link(&info.title, &info.view_url),
+        kv_table(&rows)
+    );
+    let mut kb = vec![vec![open_thread_btn(info.view_url.clone(), lang)]];
+    let watch_btn = if card.watched.is_some() {
+        danger_callback_button(
+            lang.pick("Отписаться", "Unwatch"),
+            Callback::ToggleWatch(info.thread_id).encode(),
+        )
+    } else {
+        success_callback_button(
+            lang.pick("Подписаться", "Watch"),
+            Callback::ToggleWatch(info.thread_id).encode(),
+        )
+    };
+    let mut actions = vec![watch_btn];
     if card.auto_bump {
-        actions.push(callback_button(
-            "Бампнуть сейчас",
+        actions.push(primary_callback_button(
+            lang.pick("Бампнуть сейчас", "Bump now"),
             Callback::BumpConfirm(info.thread_id).encode(),
         ));
     }
-    rows.push(actions);
-    rows.push(vec![callback_button("🏠 Меню", Callback::Menu.encode())]);
-    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+    kb.push(actions);
+    kb.push(vec![menu_btn(lang)]);
+    RenderedView::with_keyboard(html, keyboard(kb))
 }
 
 /// Manual bump confirmation view.
 #[must_use]
-pub fn render_bump_confirm(info: &ThreadInfo) -> RenderedView {
+pub fn render_bump_confirm(info: &ThreadInfo, lang: Lang) -> RenderedView {
     let cooldown = if info.bump_can {
-        "бамп доступен".to_owned()
+        lang.pick("бамп доступен", "bump is available").to_owned()
     } else if let Some(next) = info.bump_next_available {
         format!(
-            "доступен после <code>{}</code>",
+            "{} <code>{}</code>",
+            lang.pick("доступен после", "available after"),
             fmt_datetime_msk(Some(next))
         )
     } else {
         info.bump_error
             .as_deref()
             .map(html_escape)
-            .unwrap_or_else(|| "бамп недоступен".to_owned())
+            .unwrap_or_else(|| lang.pick("бамп недоступен", "bump unavailable").to_owned())
     };
-    let text = format!(
-        "<b>Подтвердить бамп?</b>\n\n{}\nID: <code>{}</code>\nСостояние: {cooldown}",
+    let html = format!(
+        "<h3>{}</h3><p>{}</p>{}",
+        lang.pick("Подтвердить бамп?", "Confirm bump?"),
         title_link(&info.title, &info.view_url),
-        info.thread_id
+        kv_table(&[
+            ("ID", format!("<code>{}</code>", info.thread_id)),
+            (lang.pick("Состояние", "Status"), cooldown),
+        ])
     );
     let rows = vec![vec![
-        callback_button("Да, бампнуть", Callback::BumpNow(info.thread_id).encode()),
-        callback_button("Отмена", Callback::Menu.encode()),
+        success_callback_button(
+            lang.pick("Да, бампнуть", "Yes, bump"),
+            Callback::BumpNow(info.thread_id).encode(),
+        ),
+        callback_button(lang.pick("Отмена", "Cancel"), Callback::Menu.encode()),
     ]];
-    RenderedView::with_keyboard(text, keyboard(rows))
+    RenderedView::with_keyboard(html, keyboard(rows))
 }
 
 /// Command help text.
 #[must_use]
-pub fn render_help() -> String {
-    [
-        "<b>Справка</b>",
-        "",
-        "<b>Разделы</b> (новые темы, бампы и статистика):",
-        "<code>/forums</code> список и кнопки переключения",
-        "<code>/forums add &lt;id&gt;</code> добавить раздел (например <code>910</code>)",
-        "<code>/forums new &lt;id&gt; on|off</code> уведомлять о новых темах",
-        "<code>/forums alert &lt;id&gt; off|above|all</code> алерты о бампах",
-        "<code>/top [forum_id]</code> топ бамперов за 7 дней",
-        "<code>/bumps [forum_id]</code> последние бампы",
-        "",
-        "<b>Конкретные темы</b> (ответы и бампы):",
-        "<code>/thread &lt;ссылка|id&gt;</code> карточка темы",
-        "<code>/watch &lt;ссылка|id&gt; [all|replies|bumps]</code> подписаться",
-        "<code>/unwatch &lt;ссылка|id&gt;</code> отписаться",
-        "<code>/subs</code> список подписок",
-        "",
-        "<b>Автобамп своих тем:</b>",
-        "<code>/bump</code> список тем и время следующего бампа",
-        "<code>/bump add|remove|now &lt;ссылка|id&gt;</code>",
-        "",
-        "<b>Управление:</b>",
-        "<code>/menu</code> главная панель",
-        "<code>/settings</code> и <code>/settings set &lt;ключ&gt; &lt;значение&gt;</code>",
-        "<code>/status</code> технический статус",
-        "<code>/pause</code> / <code>/resume</code> пауза уведомлений",
-    ]
-    .join("\n")
+pub fn render_help(lang: Lang) -> String {
+    match lang {
+        Lang::Ru => [
+            "<h3>Справка</h3>",
+            "<table><tbody>",
+            "<tr><td><code>/forums</code></td><td>разделы и кнопки переключения</td></tr>",
+            "<tr><td><code>/forums add &lt;id&gt;</code></td><td>добавить раздел</td></tr>",
+            "<tr><td><code>/forums new &lt;id&gt; on|off</code></td><td>алерты о новых темах</td></tr>",
+            "<tr><td><code>/forums alert &lt;id&gt; off|above|all</code></td><td>алерты о бампах</td></tr>",
+            "<tr><td><code>/top [forum_id]</code></td><td>топ бамперов за 7 дней</td></tr>",
+            "<tr><td><code>/bumps [forum_id]</code></td><td>последние бампы</td></tr>",
+            "<tr><td><code>/thread &lt;url|id&gt;</code></td><td>карточка темы</td></tr>",
+            "<tr><td><code>/watch &lt;url|id&gt; [all|replies|bumps]</code></td><td>подписаться</td></tr>",
+            "<tr><td><code>/unwatch &lt;url|id&gt;</code></td><td>отписаться</td></tr>",
+            "<tr><td><code>/subs</code></td><td>список подписок</td></tr>",
+            "<tr><td><code>/bump</code></td><td>список тем автобампа</td></tr>",
+            "<tr><td><code>/bump add|remove|now &lt;url|id&gt;</code></td><td>управление автобампом</td></tr>",
+            "<tr><td><code>/menu</code></td><td>главная панель</td></tr>",
+            "<tr><td><code>/settings</code></td><td>настройки и <code>/settings set</code></td></tr>",
+            "<tr><td><code>/lang [ru|en]</code></td><td>язык интерфейса</td></tr>",
+            "<tr><td><code>/status</code></td><td>технический статус</td></tr>",
+            "<tr><td><code>/pause</code> / <code>/resume</code></td><td>пауза уведомлений</td></tr>",
+            "</tbody></table>",
+        ]
+        .join(""),
+        Lang::En => [
+            "<h3>Help</h3>",
+            "<table><tbody>",
+            "<tr><td><code>/forums</code></td><td>tracked forums and toggles</td></tr>",
+            "<tr><td><code>/forums add &lt;id&gt;</code></td><td>add a forum</td></tr>",
+            "<tr><td><code>/forums new &lt;id&gt; on|off</code></td><td>new-thread alerts</td></tr>",
+            "<tr><td><code>/forums alert &lt;id&gt; off|above|all</code></td><td>bump alert mode</td></tr>",
+            "<tr><td><code>/top [forum_id]</code></td><td>top bumpers (7 days)</td></tr>",
+            "<tr><td><code>/bumps [forum_id]</code></td><td>recent bumps</td></tr>",
+            "<tr><td><code>/thread &lt;url|id&gt;</code></td><td>thread card</td></tr>",
+            "<tr><td><code>/watch &lt;url|id&gt; [all|replies|bumps]</code></td><td>subscribe</td></tr>",
+            "<tr><td><code>/unwatch &lt;url|id&gt;</code></td><td>unsubscribe</td></tr>",
+            "<tr><td><code>/subs</code></td><td>subscriptions list</td></tr>",
+            "<tr><td><code>/bump</code></td><td>auto-bump list</td></tr>",
+            "<tr><td><code>/bump add|remove|now &lt;url|id&gt;</code></td><td>manage auto-bump</td></tr>",
+            "<tr><td><code>/menu</code></td><td>main panel</td></tr>",
+            "<tr><td><code>/settings</code></td><td>settings and <code>/settings set</code></td></tr>",
+            "<tr><td><code>/lang [ru|en]</code></td><td>switch language</td></tr>",
+            "<tr><td><code>/status</code></td><td>service status</td></tr>",
+            "<tr><td><code>/pause</code> / <code>/resume</code></td><td>pause notifications</td></tr>",
+            "</tbody></table>",
+        ]
+        .join(""),
+    }
 }

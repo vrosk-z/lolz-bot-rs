@@ -88,6 +88,8 @@ pub enum Command {
     Bumps(Option<String>),
     /// Show or update settings.
     Settings(SettingsAction),
+    /// Show or switch the bot interface language.
+    Lang(Option<String>),
     /// Command with invalid arguments.
     Invalid(&'static str),
     /// Unrecognized command.
@@ -199,6 +201,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
             },
             Some(_) => Command::Invalid("/settings [set <key> <value>]"),
         },
+        "lang" => Command::Lang(arg(0).map(str::to_owned)),
         other => Command::Unknown(other.to_owned()),
     };
     Some(command)

@@ -122,9 +122,10 @@ async fn e2e_commands_callbacks_and_access_control() {
         .collect::<Vec<_>>();
     assert_eq!(edits.len(), 1, "unexpected edits: {edits:?}");
     let status_text = edits[0]
-        .get("text")
+        .get("rich_message")
+        .and_then(|rm| rm.get("html"))
         .and_then(Value::as_str)
-        .expect("status text");
+        .expect("status html");
     assert!(status_text.contains("Статус"));
     assert!(!status_text.contains("Диалоги") && !status_text.contains("Личные"));
 

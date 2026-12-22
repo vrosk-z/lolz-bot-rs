@@ -342,7 +342,7 @@ async fn notifier_delivers_defers_when_paused_and_quiet() {
 
     let mut server = Server::new_async().await;
     let send_mock = server
-        .mock("POST", "/botTESTTOKEN/sendMessage")
+        .mock("POST", "/botTESTTOKEN/sendRichMessage")
         .match_header(
             "content-type",
             mockito::Matcher::Regex("application/json".into()),
@@ -508,7 +508,7 @@ async fn notifier_rate_limit_does_not_consume_retry_attempts() {
 
     let mut server = Server::new_async().await;
     let _mock = server
-        .mock("POST", "/botTESTTOKEN/sendMessage")
+        .mock("POST", "/botTESTTOKEN/sendRichMessage")
         .with_status(429)
         .with_body(
             r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":3}}"#,

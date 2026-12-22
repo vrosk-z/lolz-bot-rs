@@ -117,9 +117,9 @@ pub fn clean_multiline(raw: &str, max_chars: usize) -> String {
     truncate_chars(&lines.join("\n"), max_chars)
 }
 
-/// Format a duration in seconds as compact Russian text such as `18ч 05м`.
+/// Format a duration in seconds as compact localized text (`18ч 05м` or `18h 05m`).
 #[must_use]
-pub fn format_duration_ru(seconds: Option<i64>) -> String {
+pub fn format_duration(seconds: Option<i64>, lang: super::i18n::Lang) -> String {
     let Some(total) = seconds.filter(|value| *value > 0) else {
         return "-".to_owned();
     };
@@ -128,31 +128,35 @@ pub fn format_duration_ru(seconds: Option<i64>) -> String {
     let rem_mins = mins % 60;
     let days = hours / 24;
     let rem_hours = hours % 24;
+    let d = lang.pick("д", "d");
+    let h = lang.pick("ч", "h");
+    let m = lang.pick("м", "m");
     if days > 0 {
-        format!("{days}д {rem_hours}ч")
+        format!("{days}{d} {rem_hours}{h}")
     } else if hours > 0 {
-        format!("{hours}ч {rem_mins:02}м")
+        format!("{hours}{h} {rem_mins:02}{m}")
     } else {
-        format!("{rem_mins}м")
+        format!("{rem_mins}{m}")
     }
 }
 
 /// Estimate a bump tier label from an observed interval in seconds.
 #[must_use]
-pub fn guess_cooldown_label(interval_sec: Option<i64>) -> String {
+pub fn guess_cooldown_label(interval_sec: Option<i64>, lang: super::i18n::Lang) -> String {
     let Some(interval) = interval_sec.filter(|value| *value > 0) else {
         return "?".to_owned();
     };
+    let h = lang.pick("ч", "h");
     let hours = interval as f64 / 3600.0;
     if hours <= 13.5 {
-        "~12ч".to_owned()
+        format!("~12{h}")
     } else if hours <= 20.0 {
-        "~18ч".to_owned()
+        format!("~18{h}")
     } else if hours <= 38.0 {
-        "~36ч".to_owned()
+        format!("~36{h}")
     } else if hours <= 52.0 {
-        "~48ч".to_owned()
+        format!("~48{h}")
     } else {
-        format!("~{}ч", hours.round() as i64)
+        format!("~{}{h}", hours.round() as i64)
     }
 }

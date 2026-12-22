@@ -3,6 +3,7 @@
 pub mod bump;
 pub mod callback;
 pub mod event;
+pub mod i18n;
 pub mod ids;
 pub mod settings;
 pub mod subscription;

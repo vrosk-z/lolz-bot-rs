@@ -1,11 +1,12 @@
-//! Inline keyboard construction helpers.
+//! Inline keyboard construction helpers with Bot API button styles.
 
-use frankenstein::types::{InlineKeyboardButton, InlineKeyboardMarkup};
+use frankenstein::types::{ButtonStyle, InlineKeyboardButton, InlineKeyboardMarkup};
 
 fn button(
     text: String,
     url: Option<String>,
     callback_data: Option<String>,
+    style: Option<ButtonStyle>,
 ) -> InlineKeyboardButton {
     InlineKeyboardButton {
         text,
@@ -20,21 +21,68 @@ fn button(
         copy_text: None,
         callback_game: None,
         pay: None,
-        style: None,
+        style,
         disabled: None,
     }
 }
 
-/// Button that opens a URL.
+/// Button that opens a URL with primary styling.
 #[must_use]
 pub fn url_button(text: impl Into<String>, url: impl Into<String>) -> InlineKeyboardButton {
-    button(text.into(), Some(url.into()), None)
+    button(
+        text.into(),
+        Some(url.into()),
+        None,
+        Some(ButtonStyle::Primary),
+    )
 }
 
-/// Button that sends callback data to the bot.
+/// Neutral callback button.
 #[must_use]
 pub fn callback_button(text: impl Into<String>, data: impl Into<String>) -> InlineKeyboardButton {
-    button(text.into(), None, Some(data.into()))
+    button(text.into(), None, Some(data.into()), None)
+}
+
+/// Primary (blue) callback button for main actions.
+#[must_use]
+pub fn primary_callback_button(
+    text: impl Into<String>,
+    data: impl Into<String>,
+) -> InlineKeyboardButton {
+    button(
+        text.into(),
+        None,
+        Some(data.into()),
+        Some(ButtonStyle::Primary),
+    )
+}
+
+/// Success (green) callback button for confirmations and enabling actions.
+#[must_use]
+pub fn success_callback_button(
+    text: impl Into<String>,
+    data: impl Into<String>,
+) -> InlineKeyboardButton {
+    button(
+        text.into(),
+        None,
+        Some(data.into()),
+        Some(ButtonStyle::Success),
+    )
+}
+
+/// Danger (red) callback button for destructive or unsubscribe actions.
+#[must_use]
+pub fn danger_callback_button(
+    text: impl Into<String>,
+    data: impl Into<String>,
+) -> InlineKeyboardButton {
+    button(
+        text.into(),
+        None,
+        Some(data.into()),
+        Some(ButtonStyle::Danger),
+    )
 }
 
 /// Inline keyboard from rows of buttons.

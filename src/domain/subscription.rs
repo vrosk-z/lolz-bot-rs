@@ -52,14 +52,14 @@ impl WatchEvents {
         }
     }
 
-    /// Compact Russian label for views.
+    /// Compact localized label for views.
     #[must_use]
-    pub fn label_ru(self) -> &'static str {
+    pub const fn label(self, lang: super::i18n::Lang) -> &'static str {
         match (self.replies, self.bumps) {
-            (true, true) => "ответы и бампы",
-            (true, false) => "только ответы",
-            (false, true) => "только бампы",
-            (false, false) => "ничего",
+            (true, true) => lang.pick("ответы и бампы", "replies & bumps"),
+            (true, false) => lang.pick("только ответы", "replies only"),
+            (false, true) => lang.pick("только бампы", "bumps only"),
+            (false, false) => lang.pick("ничего", "none"),
         }
     }
 }

@@ -234,7 +234,7 @@ impl FakeTelegram {
                     })
                     .to_string(),
                 ),
-                ("POST", "sendMessage") => HttpResponse::json(
+                ("POST", "sendMessage") | ("POST", "sendRichMessage") => HttpResponse::json(
                     200,
                     json!({
                         "ok": true,
@@ -287,7 +287,9 @@ impl FakeTelegram {
     pub fn sends(&self) -> Vec<Value> {
         self.requests()
             .into_iter()
-            .filter(|request| request.path.ends_with("/sendMessage"))
+            .filter(|request| {
+                request.path.ends_with("/sendMessage") || request.path.ends_with("/sendRichMessage")
+            })
             .map(|request| request.json())
             .collect()
     }
@@ -295,7 +297,16 @@ impl FakeTelegram {
     pub fn sent_texts(&self) -> Vec<String> {
         self.sends()
             .into_iter()
-            .filter_map(|body| body.get("text").and_then(Value::as_str).map(str::to_owned))
+            .filter_map(|body| {
+                body.get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        body.get("rich_message")
+                            .and_then(|rm| rm.get("html"))
+                            .and_then(Value::as_str)
+                    })
+                    .map(str::to_owned)
+            })
             .collect()
     }
 }

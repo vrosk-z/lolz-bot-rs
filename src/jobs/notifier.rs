@@ -59,7 +59,7 @@ pub async fn notify_once(ctx: &AppContext) -> Result<(), crate::storage::Storage
                 continue;
             }
         };
-        let view = render_event(&payload);
+        let view = render_event(&payload, settings.lang);
         match ctx
             .tg
             .send_message(ctx.admin_id, &view.text, view.keyboard)

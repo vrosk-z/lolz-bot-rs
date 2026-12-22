@@ -1,4 +1,4 @@
-//! Telegram update router: commands, callbacks, and owner authorization.
+//! Telegram update router: commands, callbacks, i18n, and owner authorization.
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use crate::bot::commands::{parse_command, BumpAction, Command, ForumAction, Sett
 use crate::context::AppContext;
 use crate::domain::bump::is_bump_due;
 use crate::domain::callback::Callback;
+use crate::domain::i18n::Lang;
 use crate::domain::settings::{parse_watch_events_or_all, AlertMode};
 use crate::domain::subscription::WatchEvents;
 use crate::domain::text::{html_escape, truncate_chars};
@@ -39,7 +40,7 @@ pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<
     ctx.tg.delete_webhook().await?;
     let me = ctx.tg.get_me().await?;
     tracing::info!(username = %me.username.unwrap_or_default(), "telegram bot connected");
-    let commands = vec![
+    let commands_ru = vec![
         ("menu".to_owned(), "Панель управления".to_owned()),
         ("thread".to_owned(), "Карточка темы".to_owned()),
         ("watch".to_owned(), "Подписка на тему".to_owned()),
@@ -50,10 +51,31 @@ pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<
         ("top".to_owned(), "Топ бамперов".to_owned()),
         ("bumps".to_owned(), "Последние бампы".to_owned()),
         ("settings".to_owned(), "Настройки".to_owned()),
+        ("lang".to_owned(), "Язык интерфейса".to_owned()),
         ("status".to_owned(), "Статус".to_owned()),
     ];
-    if let Err(error) = ctx.tg.set_my_commands(&commands).await {
-        tracing::warn!(%error, "failed to register telegram commands");
+    let commands_en = vec![
+        ("menu".to_owned(), "Control panel".to_owned()),
+        ("thread".to_owned(), "Thread card".to_owned()),
+        ("watch".to_owned(), "Watch a thread".to_owned()),
+        ("unwatch".to_owned(), "Unwatch a thread".to_owned()),
+        ("subs".to_owned(), "Subscriptions".to_owned()),
+        ("forums".to_owned(), "Forums and alerts".to_owned()),
+        ("bump".to_owned(), "Auto-bump threads".to_owned()),
+        ("top".to_owned(), "Top bumpers".to_owned()),
+        ("bumps".to_owned(), "Recent bumps".to_owned()),
+        ("settings".to_owned(), "Settings".to_owned()),
+        ("lang".to_owned(), "Interface language".to_owned()),
+        ("status".to_owned(), "Status".to_owned()),
+    ];
+    if let Err(error) = ctx.tg.set_my_commands(&commands_en, None).await {
+        tracing::warn!(%error, "failed to register default telegram commands");
+    }
+    if let Err(error) = ctx.tg.set_my_commands(&commands_ru, Some("ru")).await {
+        tracing::warn!(%error, "failed to register ru telegram commands");
+    }
+    if let Err(error) = ctx.tg.set_my_commands(&commands_en, Some("en")).await {
+        tracing::warn!(%error, "failed to register en telegram commands");
     }
 
     let mut offset = ctx.db.get_state_i64(STATE_TG_OFFSET).await?;
@@ -129,6 +151,14 @@ fn message_authorized(message: &Message, admin_id: i64) -> bool {
     from_ok && message.chat.id == admin_id
 }
 
+async fn current_lang(ctx: &AppContext) -> Lang {
+    ctx.db
+        .runtime_settings()
+        .await
+        .map(|settings| settings.lang)
+        .unwrap_or(Lang::Ru)
+}
+
 async fn handle_message(ctx: &AppContext, message: &Message) {
     if !message_authorized(message, ctx.admin_id) {
         tracing::warn!("ignored message from unauthorized chat or user");
@@ -141,20 +171,39 @@ async fn handle_message(ctx: &AppContext, message: &Message) {
     if text.is_empty() {
         return;
     }
+    let lang = current_lang(ctx).await;
     if !text.starts_with('/') {
-        reply_text(ctx, "Панель: /menu · справка: /help").await;
+        reply_text(
+            ctx,
+            lang.pick(
+                "Панель: /menu · справка: /help",
+                "Panel: /menu · help: /help",
+            ),
+        )
+        .await;
         return;
     }
     let Some(command) = parse_command(text) else {
         return;
     };
-    if let Err(error) = dispatch_command(ctx, command).await {
+    if let Err(error) = dispatch_command(ctx, command, lang).await {
         tracing::warn!(%error, "command handler failed");
-        reply_text(ctx, "Внутренняя ошибка базы данных. Подробности в логах.").await;
+        reply_text(
+            ctx,
+            lang.pick(
+                "Внутренняя ошибка базы данных. Подробности в логах.",
+                "Internal database error. Check logs.",
+            ),
+        )
+        .await;
     }
 }
 
-async fn dispatch_command(ctx: &AppContext, command: Command) -> Result<(), StorageError> {
+async fn dispatch_command(
+    ctx: &AppContext,
+    command: Command,
+    lang: Lang,
+) -> Result<(), StorageError> {
     let now = now_epoch();
     match command {
         Command::Menu => {
@@ -162,7 +211,7 @@ async fn dispatch_command(ctx: &AppContext, command: Command) -> Result<(), Stor
             reply_view(ctx, render_menu(&data, now)).await;
         }
         Command::Help => {
-            reply_text(ctx, render_help()).await;
+            reply_text(ctx, render_help(lang)).await;
         }
         Command::Status => {
             let data = load_status_data(ctx).await?;
@@ -172,36 +221,60 @@ async fn dispatch_command(ctx: &AppContext, command: Command) -> Result<(), Stor
             ctx.db.set_paused(true, now).await?;
             reply_text(
                 ctx,
-                "⏸ Уведомления поставлены на паузу. /resume чтобы возобновить.",
+                lang.pick(
+                    "Уведомления поставлены на паузу. /resume чтобы возобновить.",
+                    "Notifications paused. Use /resume to continue.",
+                ),
             )
             .await;
         }
         Command::Resume => {
             ctx.db.set_paused(false, now).await?;
-            reply_text(ctx, "▶ Уведомления возобновлены.").await;
+            reply_text(
+                ctx,
+                lang.pick("Уведомления возобновлены.", "Notifications resumed."),
+            )
+            .await;
         }
+        Command::Lang(raw) => match raw {
+            None => {
+                ctx.db.set_lang(lang.toggle(), now).await?;
+                let data = load_menu_data(ctx).await?;
+                reply_view(ctx, render_menu(&data, now)).await;
+            }
+            Some(value) => match Lang::parse(&value) {
+                Ok(selected) => {
+                    ctx.db.set_lang(selected, now).await?;
+                    let data = load_menu_data(ctx).await?;
+                    reply_view(ctx, render_menu(&data, now)).await;
+                }
+                Err(_) => {
+                    reply_text(ctx, "<code>/lang [ru|en]</code>").await;
+                }
+            },
+        },
         Command::Subs => {
             let views = load_subscription_views(ctx).await?;
-            reply_view(ctx, render_subscriptions(&views)).await;
+            reply_view(ctx, render_subscriptions(&views, lang)).await;
         }
-        Command::Thread(reference) => handle_thread_command(ctx, &reference, now).await?,
+        Command::Thread(reference) => handle_thread_command(ctx, &reference, now, lang).await?,
         Command::Watch { reference, events } => {
-            handle_watch_command(ctx, &reference, events.as_deref(), now).await?;
+            handle_watch_command(ctx, &reference, events.as_deref(), now, lang).await?;
         }
-        Command::Unwatch(reference) => handle_unwatch_command(ctx, &reference).await?,
-        Command::Forums(action) => handle_forums_command(ctx, action, now).await?,
-        Command::Bump(action) => handle_bump_command(ctx, action, now).await?,
-        Command::Top(forum) => {
-            handle_top_command(ctx, forum.as_deref(), false, now).await?;
-        }
-        Command::Bumps(forum) => {
-            handle_top_command(ctx, forum.as_deref(), true, now).await?;
-        }
-        Command::Settings(action) => handle_settings_command(ctx, action, now).await?,
+        Command::Unwatch(reference) => handle_unwatch_command(ctx, &reference, lang).await?,
+        Command::Forums(action) => handle_forums_command(ctx, action, now, lang).await?,
+        Command::Bump(action) => handle_bump_command(ctx, action, now, lang).await?,
+        Command::Top(forum) => handle_top_command(ctx, forum.as_deref(), false, now, lang).await?,
+        Command::Bumps(forum) => handle_top_command(ctx, forum.as_deref(), true, now, lang).await?,
+        Command::Settings(action) => handle_settings_command(ctx, action, now, lang).await?,
         Command::Invalid(usage) => {
             reply_text(
                 ctx,
-                format!("Использование: <code>{}</code>", html_escape(usage)),
+                format!(
+                    "{}: <code>{}</code>",
+                    lang.pick("Использование", "Usage"),
+                    html_escape(usage)
+                ),
             )
             .await;
         }
@@ -209,8 +282,10 @@ async fn dispatch_command(ctx: &AppContext, command: Command) -> Result<(), Stor
             reply_text(
                 ctx,
                 format!(
-                    "Неизвестная команда <code>/{}</code>. Справка: /help",
-                    html_escape(&name)
+                    "{} <code>/{}</code>. {}: /help",
+                    lang.pick("Неизвестная команда", "Unknown command"),
+                    html_escape(&name),
+                    lang.pick("Справка", "Help"),
                 ),
             )
             .await;
@@ -219,17 +294,35 @@ async fn dispatch_command(ctx: &AppContext, command: Command) -> Result<(), Stor
     Ok(())
 }
 
-fn parse_ref(raw: &str) -> Result<i64, String> {
+fn parse_ref(raw: &str, lang: Lang) -> Result<i64, String> {
     parse_thread_ref(raw)
         .map(|id| id.get())
         .map_err(|error| match error {
-            ThreadRefError::Empty => "пустая ссылка".to_owned(),
-            ThreadRefError::InvalidUrl => "это не ссылка на тему и не числовой ID".to_owned(),
-            ThreadRefError::UnsupportedHost => {
-                "ссылка должна вести на lolz.team, lolz.live или lolz.guru".to_owned()
-            }
-            ThreadRefError::InvalidPath => "в ссылке нет пути /threads/<id>".to_owned(),
-            ThreadRefError::InvalidId => "ID темы должен быть положительным числом".to_owned(),
+            ThreadRefError::Empty => lang.pick("пустая ссылка", "empty reference").to_owned(),
+            ThreadRefError::InvalidUrl => lang
+                .pick(
+                    "это не ссылка на тему и не числовой ID",
+                    "not a thread URL or numeric ID",
+                )
+                .to_owned(),
+            ThreadRefError::UnsupportedHost => lang
+                .pick(
+                    "ссылка должна вести на lolz.team, lolz.live или lolz.guru",
+                    "URL host must be lolz.team, lolz.live, or lolz.guru",
+                )
+                .to_owned(),
+            ThreadRefError::InvalidPath => lang
+                .pick(
+                    "в ссылке нет пути /threads/<id>",
+                    "URL path must contain /threads/<id>",
+                )
+                .to_owned(),
+            ThreadRefError::InvalidId => lang
+                .pick(
+                    "ID темы должен быть положительным числом",
+                    "thread ID must be a positive integer",
+                )
+                .to_owned(),
         })
 }
 
@@ -271,9 +364,9 @@ async fn show_view(ctx: &AppContext, target: Option<(i64, i32)>, view: RenderedV
     }
 }
 
-fn back_keyboard() -> frankenstein::types::InlineKeyboardMarkup {
+fn back_keyboard(lang: Lang) -> frankenstein::types::InlineKeyboardMarkup {
     keyboard(vec![vec![callback_button(
-        "🏠 Меню",
+        lang.pick("Меню", "Menu"),
         Callback::Menu.encode(),
     )]])
 }
@@ -294,6 +387,7 @@ async fn load_menu_data(ctx: &AppContext) -> Result<MenuData, StorageError> {
     ]);
     Ok(MenuData {
         paused: settings.paused,
+        lang: settings.lang,
         subscriptions,
         forums: forums.len(),
         pending_events,
@@ -371,6 +465,7 @@ async fn reply_thread_fetch_error(
     ctx: &AppContext,
     thread_id: i64,
     error: crate::lolz::LolzError,
+    lang: Lang,
 ) -> Result<(), StorageError> {
     if matches!(error, crate::lolz::LolzError::NotFound) {
         let forum_title = match ctx.db.get_forum(thread_id).await? {
@@ -379,28 +474,39 @@ async fn reply_thread_fetch_error(
         };
         if let Some(title) = forum_title {
             let label = if title.trim().is_empty() {
-                format!("раздел {thread_id}")
+                format!("{} {thread_id}", lang.pick("раздел", "forum"))
             } else {
                 title.trim().to_owned()
             };
-            reply_text(
-                ctx,
-                format!(
-                    "<code>{thread_id}</code> это ID раздела (<b>{}</b>), а не темы.\n\
-                     Уведомления о новых темах и бампах раздела настраиваются в /forums.",
+            let msg = match lang {
+                Lang::Ru => format!(
+                    "<code>{thread_id}</code> это ID раздела (<b>{}</b>), а не темы. Настройка алертов: /forums.",
                     html_escape(&label)
                 ),
-            )
-            .await;
+                Lang::En => format!(
+                    "<code>{thread_id}</code> is a forum ID (<b>{}</b>), not a thread ID. Configure alerts in /forums.",
+                    html_escape(&label)
+                ),
+            };
+            reply_text(ctx, msg).await;
             return Ok(());
         }
-        reply_text(ctx, format!("Тема <code>{thread_id}</code> не найдена.")).await;
+        reply_text(
+            ctx,
+            format!(
+                "{} <code>{thread_id}</code> {}.",
+                lang.pick("Тема", "Thread"),
+                lang.pick("не найдена", "not found")
+            ),
+        )
+        .await;
         return Ok(());
     }
     reply_text(
         ctx,
         format!(
-            "Не удалось получить тему: {}",
+            "{}: {}",
+            lang.pick("Не удалось получить тему", "Failed to fetch thread"),
             html_escape(&error.to_string())
         ),
     )
@@ -412,13 +518,18 @@ async fn handle_thread_command(
     ctx: &AppContext,
     reference: &str,
     now: i64,
+    lang: Lang,
 ) -> Result<(), StorageError> {
-    let thread_id = match parse_ref(reference) {
+    let thread_id = match parse_ref(reference, lang) {
         Ok(id) => id,
         Err(error) => {
             reply_text(
                 ctx,
-                format!("Не удалось распознать тему: {}.", html_escape(&error)),
+                format!(
+                    "{}: {}.",
+                    lang.pick("Не удалось распознать тему", "Invalid thread reference"),
+                    html_escape(&error)
+                ),
             )
             .await;
             return Ok(());
@@ -427,7 +538,7 @@ async fn handle_thread_command(
     let dto = match ctx.lolz.get_thread(thread_id).await {
         Ok(dto) => dto,
         Err(error) => {
-            reply_thread_fetch_error(ctx, thread_id, error).await?;
+            reply_thread_fetch_error(ctx, thread_id, error, lang).await?;
             return Ok(());
         }
     };
@@ -449,7 +560,7 @@ async fn handle_thread_command(
         pos: cached.as_ref().and_then(|row| row.pos),
         live_pos: cached.as_ref().and_then(|row| row.live_pos),
     };
-    reply_view(ctx, render_thread_card(&card)).await;
+    reply_view(ctx, render_thread_card(&card, lang)).await;
     Ok(())
 }
 
@@ -469,13 +580,18 @@ async fn handle_watch_command(
     reference: &str,
     events_arg: Option<&str>,
     now: i64,
+    lang: Lang,
 ) -> Result<(), StorageError> {
-    let thread_id = match parse_ref(reference) {
+    let thread_id = match parse_ref(reference, lang) {
         Ok(id) => id,
         Err(error) => {
             reply_text(
                 ctx,
-                format!("Не удалось распознать тему: {}.", html_escape(&error)),
+                format!(
+                    "{}: {}.",
+                    lang.pick("Не удалось распознать тему", "Invalid thread reference"),
+                    html_escape(&error)
+                ),
             )
             .await;
             return Ok(());
@@ -491,7 +607,7 @@ async fn handle_watch_command(
     let dto = match ctx.lolz.get_thread(thread_id).await {
         Ok(dto) => dto,
         Err(error) => {
-            reply_thread_fetch_error(ctx, thread_id, error).await?;
+            reply_thread_fetch_error(ctx, thread_id, error, lang).await?;
             return Ok(());
         }
     };
@@ -503,7 +619,11 @@ async fn handle_watch_command(
             reply_text(
                 ctx,
                 format!(
-                    "Не удалось получить стартовый пост темы: {}",
+                    "{}: {}",
+                    lang.pick(
+                        "Не удалось получить стартовый пост темы",
+                        "Failed to fetch thread baseline post"
+                    ),
                     html_escape(&error.to_string())
                 ),
             )
@@ -515,28 +635,41 @@ async fn handle_watch_command(
         .upsert_subscription(thread_id, events, cursor_post_id, info.last_bump_date, now)
         .await?;
     let text = format!(
-        "🔔 Подписка добавлена: <b>{}</b>\nСобытия: {} · слежу с текущего состояния.",
+        "<h3>{}</h3><p><b>{}</b></p><p>{}: {}</p>",
+        lang.pick("Подписка добавлена", "Subscription added"),
         html_escape(&truncate_chars(&info.title, 80)),
-        events.label_ru()
+        lang.pick("События", "Events"),
+        events.label(lang)
     );
     reply_view(
         ctx,
         RenderedView::with_keyboard(
             text,
-            keyboard(vec![vec![url_button("Открыть тему", info.view_url)]]),
+            keyboard(vec![vec![url_button(
+                lang.pick("Открыть тему", "Open thread"),
+                info.view_url,
+            )]]),
         ),
     )
     .await;
     Ok(())
 }
 
-async fn handle_unwatch_command(ctx: &AppContext, reference: &str) -> Result<(), StorageError> {
-    let thread_id = match parse_ref(reference) {
+async fn handle_unwatch_command(
+    ctx: &AppContext,
+    reference: &str,
+    lang: Lang,
+) -> Result<(), StorageError> {
+    let thread_id = match parse_ref(reference, lang) {
         Ok(id) => id,
         Err(error) => {
             reply_text(
                 ctx,
-                format!("Не удалось распознать тему: {}.", html_escape(&error)),
+                format!(
+                    "{}: {}.",
+                    lang.pick("Не удалось распознать тему", "Invalid thread reference"),
+                    html_escape(&error)
+                ),
             )
             .await;
             return Ok(());
@@ -544,9 +677,15 @@ async fn handle_unwatch_command(ctx: &AppContext, reference: &str) -> Result<(),
     };
     let removed = ctx.db.remove_subscription(thread_id).await?;
     let text = if removed {
-        format!("Подписка на тему <code>{thread_id}</code> удалена.")
+        format!(
+            "{}: <code>{thread_id}</code>.",
+            lang.pick("Подписка удалена", "Subscription removed")
+        )
     } else {
-        format!("Подписки на тему <code>{thread_id}</code> не было.")
+        format!(
+            "{}: <code>{thread_id}</code>.",
+            lang.pick("Подписки не было", "Not subscribed")
+        )
     };
     reply_text(ctx, text).await;
     Ok(())
@@ -556,19 +695,24 @@ async fn handle_forums_command(
     ctx: &AppContext,
     action: ForumAction,
     now: i64,
+    lang: Lang,
 ) -> Result<(), StorageError> {
+    let invalid_id = lang.pick(
+        "ID раздела должен быть положительным числом.",
+        "Forum ID must be a positive integer.",
+    );
     match action {
         ForumAction::List => {
             let forums = ctx.db.list_forums().await?;
-            reply_view(ctx, render_forums(&forums)).await;
+            reply_view(ctx, render_forums(&forums, lang)).await;
         }
         ForumAction::Add(raw) => {
             let Ok(forum_id) = raw.parse::<i64>() else {
-                reply_text(ctx, "ID раздела должен быть положительным числом.").await;
+                reply_text(ctx, invalid_id).await;
                 return Ok(());
             };
             if forum_id <= 0 {
-                reply_text(ctx, "ID раздела должен быть положительным числом.").await;
+                reply_text(ctx, invalid_id).await;
                 return Ok(());
             }
             let forum = match ctx.lolz.get_forum(forum_id).await {
@@ -577,7 +721,8 @@ async fn handle_forums_command(
                     reply_text(
                         ctx,
                         format!(
-                            "Не удалось получить раздел: {}",
+                            "{}: {}",
+                            lang.pick("Не удалось получить раздел", "Failed to fetch forum"),
                             html_escape(&error.to_string())
                         ),
                     )
@@ -586,37 +731,47 @@ async fn handle_forums_command(
                 }
             };
             let title = if forum.title.trim().is_empty() {
-                format!("Раздел {forum_id}")
+                format!("{} {forum_id}", lang.pick("Раздел", "Forum"))
             } else {
                 forum.title.trim().to_owned()
             };
             let added = ctx.db.add_forum(forum_id, &title, now).await?;
             let text = if added {
                 format!(
-                    "Раздел <b>{}</b> (<code>{forum_id}</code>) добавлен в трекер.",
+                    "{}: <b>{}</b> (<code>{forum_id}</code>).",
+                    lang.pick("Раздел добавлен", "Forum added"),
                     html_escape(&title)
                 )
             } else {
-                format!("Раздел <code>{forum_id}</code> уже отслеживается.")
+                format!(
+                    "{}: <code>{forum_id}</code>.",
+                    lang.pick("Раздел уже отслеживается", "Forum already tracked")
+                )
             };
             reply_text(ctx, text).await;
         }
         ForumAction::Remove(raw) => {
             let Ok(forum_id) = raw.parse::<i64>() else {
-                reply_text(ctx, "ID раздела должен быть положительным числом.").await;
+                reply_text(ctx, invalid_id).await;
                 return Ok(());
             };
             let removed = ctx.db.remove_forum(forum_id).await?;
             let text = if removed {
-                format!("Раздел <code>{forum_id}</code> удалён из трекера.")
+                format!(
+                    "{}: <code>{forum_id}</code>.",
+                    lang.pick("Раздел удалён", "Forum removed")
+                )
             } else {
-                format!("Раздел <code>{forum_id}</code> не отслеживался.")
+                format!(
+                    "{}: <code>{forum_id}</code>.",
+                    lang.pick("Раздел не отслеживался", "Forum was not tracked")
+                )
             };
             reply_text(ctx, text).await;
         }
         ForumAction::Alert { forum_id, mode } => {
             let Ok(forum_id) = forum_id.parse::<i64>() else {
-                reply_text(ctx, "ID раздела должен быть положительным числом.").await;
+                reply_text(ctx, invalid_id).await;
                 return Ok(());
             };
             let mode = match AlertMode::parse(&mode) {
@@ -629,38 +784,49 @@ async fn handle_forums_command(
             let updated = ctx.db.set_forum_alert_mode(forum_id, mode).await?;
             let text = if updated {
                 format!(
-                    "Бампы раздела <code>{forum_id}</code>: <b>{}</b>.",
-                    mode.label_ru()
+                    "{} <code>{forum_id}</code>: <b>{}</b>.",
+                    lang.pick("Бампы раздела", "Forum bump alerts"),
+                    mode.label(lang)
                 )
             } else {
-                format!("Раздел <code>{forum_id}</code> не отслеживается.")
+                format!(
+                    "{}: <code>{forum_id}</code>.",
+                    lang.pick("Раздел не отслеживается", "Forum is not tracked")
+                )
             };
             reply_text(ctx, text).await;
         }
         ForumAction::New { forum_id, enabled } => {
             let Ok(forum_id) = forum_id.parse::<i64>() else {
-                reply_text(ctx, "ID раздела должен быть положительным числом.").await;
+                reply_text(ctx, invalid_id).await;
                 return Ok(());
             };
             let enabled = match enabled.trim().to_ascii_lowercase().as_str() {
                 "on" | "1" | "true" | "вкл" => true,
                 "off" | "0" | "false" | "выкл" => false,
                 _ => {
-                    reply_text(
-                        ctx,
-                        "Использование: <code>/forums new &lt;id&gt; on|off</code>",
-                    )
-                    .await;
+                    reply_text(ctx, "<code>/forums new &lt;id&gt; on|off</code>").await;
                     return Ok(());
                 }
             };
             let updated = ctx.db.set_forum_alert_new(forum_id, enabled).await?;
             let text = if updated {
-                let label = if enabled { "вкл" } else { "выкл" };
-                format!("Новые темы раздела <code>{forum_id}</code>: <b>{label}</b>.")
+                let label = if enabled {
+                    lang.pick("вкл", "on")
+                } else {
+                    lang.pick("выкл", "off")
+                };
+                format!(
+                    "{} <code>{forum_id}</code>: <b>{label}</b>.",
+                    lang.pick("Новые темы раздела", "New-thread alerts")
+                )
             } else {
                 format!(
-                    "Раздел <code>{forum_id}</code> не отслеживается. Сначала: <code>/forums add {forum_id}</code>"
+                    "{}: <code>/forums add {forum_id}</code>",
+                    lang.pick(
+                        "Раздел не отслеживается. Сначала",
+                        "Forum is not tracked. Run first"
+                    )
                 )
             };
             reply_text(ctx, text).await;
@@ -673,19 +839,24 @@ async fn handle_bump_command(
     ctx: &AppContext,
     action: BumpAction,
     now: i64,
+    lang: Lang,
 ) -> Result<(), StorageError> {
     match action {
         BumpAction::List => {
             let views = load_bump_views(ctx).await?;
-            reply_view(ctx, render_bump_list(&views, now)).await;
+            reply_view(ctx, render_bump_list(&views, now, lang)).await;
         }
         BumpAction::Add(reference) => {
-            let thread_id = match parse_ref(&reference) {
+            let thread_id = match parse_ref(&reference, lang) {
                 Ok(id) => id,
                 Err(error) => {
                     reply_text(
                         ctx,
-                        format!("Не удалось распознать тему: {}.", html_escape(&error)),
+                        format!(
+                            "{}: {}.",
+                            lang.pick("Не удалось распознать тему", "Invalid thread reference"),
+                            html_escape(&error)
+                        ),
                     )
                     .await;
                     return Ok(());
@@ -697,7 +868,8 @@ async fn handle_bump_command(
                     reply_text(
                         ctx,
                         format!(
-                            "Не удалось получить тему: {}",
+                            "{}: {}",
+                            lang.pick("Не удалось получить тему", "Failed to fetch thread"),
                             html_escape(&error.to_string())
                         ),
                     )
@@ -709,29 +881,43 @@ async fn handle_bump_command(
             ctx.db.upsert_thread_meta(&info, now).await?;
             let added = ctx.db.add_bump_thread(thread_id, now).await?;
             let state = if info.bump_can {
-                "бамп доступен сейчас".to_owned()
+                lang.pick("бамп доступен сейчас", "bump available now")
+                    .to_owned()
             } else if let Some(next) = info.bump_next_available {
-                format!("следующий бамп после {}", fmt_datetime_msk(Some(next)))
+                format!(
+                    "{} {}",
+                    lang.pick("следующий бамп после", "next bump after"),
+                    fmt_datetime_msk(Some(next))
+                )
             } else {
-                "состояние бампа пока неизвестно".to_owned()
+                lang.pick("состояние бампа пока неизвестно", "bump state unknown")
+                    .to_owned()
             };
             let text = if added {
                 format!(
-                    "🚀 Автобамп добавлен: <b>{}</b>\n{state}.",
+                    "<h3>{}</h3><p><b>{}</b></p><p>{state}</p>",
+                    lang.pick("Автобамп добавлен", "Auto-bump added"),
                     html_escape(&truncate_chars(&info.title, 80))
                 )
             } else {
-                format!("Тема <code>{thread_id}</code> уже в автобампе.")
+                format!(
+                    "{}: <code>{thread_id}</code>.",
+                    lang.pick("Тема уже в автобампе", "Already in auto-bump")
+                )
             };
             reply_text(ctx, text).await;
         }
         BumpAction::Remove(reference) => {
-            let thread_id = match parse_ref(&reference) {
+            let thread_id = match parse_ref(&reference, lang) {
                 Ok(id) => id,
                 Err(error) => {
                     reply_text(
                         ctx,
-                        format!("Не удалось распознать тему: {}.", html_escape(&error)),
+                        format!(
+                            "{}: {}.",
+                            lang.pick("Не удалось распознать тему", "Invalid thread reference"),
+                            html_escape(&error)
+                        ),
                     )
                     .await;
                     return Ok(());
@@ -739,19 +925,29 @@ async fn handle_bump_command(
             };
             let removed = ctx.db.remove_bump_thread(thread_id).await?;
             let text = if removed {
-                format!("Тема <code>{thread_id}</code> убрана из автобампа.")
+                format!(
+                    "{}: <code>{thread_id}</code>.",
+                    lang.pick("Тема убрана из автобампа", "Removed from auto-bump")
+                )
             } else {
-                format!("Темы <code>{thread_id}</code> не было в автобампе.")
+                format!(
+                    "{}: <code>{thread_id}</code>.",
+                    lang.pick("Темы не было в автобампе", "Not in auto-bump")
+                )
             };
             reply_text(ctx, text).await;
         }
         BumpAction::Now(reference) => {
-            let thread_id = match parse_ref(&reference) {
+            let thread_id = match parse_ref(&reference, lang) {
                 Ok(id) => id,
                 Err(error) => {
                     reply_text(
                         ctx,
-                        format!("Не удалось распознать тему: {}.", html_escape(&error)),
+                        format!(
+                            "{}: {}.",
+                            lang.pick("Не удалось распознать тему", "Invalid thread reference"),
+                            html_escape(&error)
+                        ),
                     )
                     .await;
                     return Ok(());
@@ -763,7 +959,8 @@ async fn handle_bump_command(
                     reply_text(
                         ctx,
                         format!(
-                            "Не удалось получить тему: {}",
+                            "{}: {}",
+                            lang.pick("Не удалось получить тему", "Failed to fetch thread"),
                             html_escape(&error.to_string())
                         ),
                     )
@@ -774,28 +971,33 @@ async fn handle_bump_command(
             let info = ThreadInfo::from(&dto);
             ctx.db.upsert_thread_meta(&info, now).await?;
             if is_bump_due(info.bump_can, info.bump_next_available, now) {
-                reply_view(ctx, render_bump_confirm(&info)).await;
+                reply_view(ctx, render_bump_confirm(&info, lang)).await;
             } else {
-                reply_view(ctx, render_not_due(&info)).await;
+                reply_view(ctx, render_not_due(&info, lang)).await;
             }
         }
     }
     Ok(())
 }
 
-fn render_not_due(info: &ThreadInfo) -> RenderedView {
+fn render_not_due(info: &ThreadInfo, lang: Lang) -> RenderedView {
     let reason = if let Some(next) = info.bump_next_available {
-        format!("КД до <code>{}</code>", fmt_datetime_msk(Some(next)))
+        format!(
+            "{} <code>{}</code>",
+            lang.pick("КД до", "Cooldown until"),
+            fmt_datetime_msk(Some(next))
+        )
     } else if let Some(error) = &info.bump_error {
         html_escape(&truncate_chars(error, 160))
     } else {
-        "бамп недоступен".to_owned()
+        lang.pick("бамп недоступен", "bump unavailable").to_owned()
     };
     let text = format!(
-        "<b>Бамп пока недоступен</b>\n<b>{}</b>\n{reason}",
+        "<h3>{}</h3><p><b>{}</b></p><p>{reason}</p>",
+        lang.pick("Бамп пока недоступен", "Bump not available yet"),
         html_escape(&truncate_chars(&info.title, 80))
     );
-    RenderedView::with_keyboard(text, back_keyboard())
+    RenderedView::with_keyboard(text, back_keyboard(lang))
 }
 
 async fn handle_top_command(
@@ -803,12 +1005,16 @@ async fn handle_top_command(
     raw_forum: Option<&str>,
     recent: bool,
     now: i64,
+    lang: Lang,
 ) -> Result<(), StorageError> {
     let forums = ctx.db.list_forums().await?;
     if forums.is_empty() {
         reply_text(
             ctx,
-            "Разделы не отслеживаются: <code>/forums add &lt;id&gt;</code>",
+            format!(
+                "{}: <code>/forums add &lt;id&gt;</code>",
+                lang.pick("Разделы не отслеживаются", "No tracked forums")
+            ),
         )
         .await;
         return Ok(());
@@ -817,7 +1023,14 @@ async fn handle_top_command(
         Some(raw) => match raw.parse::<i64>() {
             Ok(id) if forums.iter().any(|forum| forum.forum_id == id) => id,
             _ => {
-                reply_text(ctx, "Этот раздел не отслеживается. Список: /forums").await;
+                reply_text(
+                    ctx,
+                    lang.pick(
+                        "Этот раздел не отслеживается. Список: /forums",
+                        "Forum is not tracked. See /forums",
+                    ),
+                )
+                .await;
                 return Ok(());
             }
         },
@@ -825,13 +1038,13 @@ async fn handle_top_command(
     };
     if recent {
         let rows = ctx.db.recent_bumps(forum_id, 10).await?;
-        reply_view(ctx, render_recent_bumps(forum_id, &forums, &rows)).await;
+        reply_view(ctx, render_recent_bumps(forum_id, &forums, &rows, lang)).await;
     } else {
         let rows = ctx
             .db
             .top_bumpers(forum_id, now.saturating_sub(7 * 86_400), 12)
             .await?;
-        reply_view(ctx, render_top(forum_id, &forums, &rows, 7)).await;
+        reply_view(ctx, render_top(forum_id, &forums, &rows, 7, lang)).await;
     }
     Ok(())
 }
@@ -840,6 +1053,7 @@ async fn handle_settings_command(
     ctx: &AppContext,
     action: SettingsAction,
     now: i64,
+    lang: Lang,
 ) -> Result<(), StorageError> {
     match action {
         SettingsAction::Show => {
@@ -850,28 +1064,28 @@ async fn handle_settings_command(
             match ctx.db.set_setting_validated(&key, &value, now).await {
                 Ok(normalized) => {
                     let settings = ctx.db.runtime_settings().await?;
+                    let active_lang = settings.lang;
                     let text = format!(
-                        "Сохранено: <code>{}</code> = <b>{}</b>\n\n{}",
+                        "<p>{}: <code>{}</code> = <b>{}</b></p>{}",
+                        active_lang.pick("Сохранено", "Saved"),
                         html_escape(&key),
                         html_escape(&normalized),
                         render_settings(&settings).text
                     );
                     reply_view(
                         ctx,
-                        RenderedView::with_keyboard(
-                            text,
-                            keyboard(vec![vec![callback_button(
-                                "🏠 Меню",
-                                Callback::Menu.encode(),
-                            )]]),
-                        ),
+                        RenderedView::with_keyboard(text, back_keyboard(active_lang)),
                     )
                     .await;
                 }
                 Err(error) => {
                     reply_text(
                         ctx,
-                        format!("Не удалось сохранить: {}", html_escape(&error.to_string())),
+                        format!(
+                            "{}: {}",
+                            lang.pick("Не удалось сохранить", "Failed to save"),
+                            html_escape(&error.to_string())
+                        ),
                     )
                     .await;
                 }
@@ -891,10 +1105,11 @@ fn callback_target(query: &CallbackQuery) -> Option<(i64, i32)> {
 }
 
 async fn handle_callback(ctx: &AppContext, query: &CallbackQuery) {
+    let lang = current_lang(ctx).await;
     if !is_admin_user(query.from.id, ctx.admin_id) {
         let _ = ctx
             .tg
-            .answer_callback_query(&query.id, Some("Нет доступа"))
+            .answer_callback_query(&query.id, Some(lang.pick("Нет доступа", "Access denied")))
             .await;
         return;
     }
@@ -914,20 +1129,26 @@ async fn handle_callback(ctx: &AppContext, query: &CallbackQuery) {
             show_view(
                 ctx,
                 target,
-                RenderedView::with_keyboard("Неизвестное действие.", back_keyboard()),
+                RenderedView::with_keyboard(
+                    lang.pick("Неизвестное действие.", "Unknown action."),
+                    back_keyboard(lang),
+                ),
             )
             .await;
             return;
         }
     };
-    if let Err(error) = dispatch_callback(ctx, callback, target).await {
+    if let Err(error) = dispatch_callback(ctx, callback, target, lang).await {
         tracing::warn!(%error, "callback handler failed");
         show_view(
             ctx,
             target,
             RenderedView::with_keyboard(
-                "Внутренняя ошибка базы данных. Подробности в логах.",
-                back_keyboard(),
+                lang.pick(
+                    "Внутренняя ошибка базы данных. Подробности в логах.",
+                    "Internal database error. Check logs.",
+                ),
+                back_keyboard(lang),
             ),
         )
         .await;
@@ -938,6 +1159,7 @@ async fn dispatch_callback(
     ctx: &AppContext,
     callback: Callback,
     target: Option<(i64, i32)>,
+    lang: Lang,
 ) -> Result<(), StorageError> {
     let now = now_epoch();
     match callback {
@@ -956,12 +1178,15 @@ async fn dispatch_callback(
                     .db
                     .top_bumpers(forum_id, now.saturating_sub(7 * 86_400), 12)
                     .await?;
-                show_view(ctx, target, render_top(forum_id, &forums, &rows, 7)).await;
+                show_view(ctx, target, render_top(forum_id, &forums, &rows, 7, lang)).await;
             } else {
                 show_view(
                     ctx,
                     target,
-                    RenderedView::with_keyboard("Раздел не отслеживается.", back_keyboard()),
+                    RenderedView::with_keyboard(
+                        lang.pick("Раздел не отслеживается.", "Forum is not tracked."),
+                        back_keyboard(lang),
+                    ),
                 )
                 .await;
             }
@@ -970,19 +1195,27 @@ async fn dispatch_callback(
             let forums = ctx.db.list_forums().await?;
             if forums.iter().any(|forum| forum.forum_id == forum_id) {
                 let rows = ctx.db.recent_bumps(forum_id, 10).await?;
-                show_view(ctx, target, render_recent_bumps(forum_id, &forums, &rows)).await;
+                show_view(
+                    ctx,
+                    target,
+                    render_recent_bumps(forum_id, &forums, &rows, lang),
+                )
+                .await;
             } else {
                 show_view(
                     ctx,
                     target,
-                    RenderedView::with_keyboard("Раздел не отслеживается.", back_keyboard()),
+                    RenderedView::with_keyboard(
+                        lang.pick("Раздел не отслеживается.", "Forum is not tracked."),
+                        back_keyboard(lang),
+                    ),
                 )
                 .await;
             }
         }
         Callback::Subscriptions => {
             let views = load_subscription_views(ctx).await?;
-            show_view(ctx, target, render_subscriptions(&views)).await;
+            show_view(ctx, target, render_subscriptions(&views, lang)).await;
         }
         Callback::ToggleWatch(thread_id) => {
             if ctx.db.get_subscription(thread_id).await?.is_some() {
@@ -1000,10 +1233,14 @@ async fn dispatch_callback(
                                     target,
                                     RenderedView::with_keyboard(
                                         format!(
-                                            "Не удалось получить стартовый пост темы: {}",
+                                            "{}: {}",
+                                            lang.pick(
+                                                "Не удалось получить стартовый пост темы",
+                                                "Failed to fetch thread baseline post"
+                                            ),
                                             html_escape(&error.to_string())
                                         ),
-                                        back_keyboard(),
+                                        back_keyboard(lang),
                                     ),
                                 )
                                 .await;
@@ -1026,10 +1263,11 @@ async fn dispatch_callback(
                             target,
                             RenderedView::with_keyboard(
                                 format!(
-                                    "Не удалось подписаться: {}",
+                                    "{}: {}",
+                                    lang.pick("Не удалось подписаться", "Failed to subscribe"),
                                     html_escape(&error.to_string())
                                 ),
-                                back_keyboard(),
+                                back_keyboard(lang),
                             ),
                         )
                         .await;
@@ -1038,11 +1276,11 @@ async fn dispatch_callback(
                 }
             }
             let views = load_subscription_views(ctx).await?;
-            show_view(ctx, target, render_subscriptions(&views)).await;
+            show_view(ctx, target, render_subscriptions(&views, lang)).await;
         }
         Callback::Forums => {
             let forums = ctx.db.list_forums().await?;
-            show_view(ctx, target, render_forums(&forums)).await;
+            show_view(ctx, target, render_forums(&forums, lang)).await;
         }
         Callback::CycleForumAlert(forum_id) => {
             if let Some(forum) = ctx.db.get_forum(forum_id).await? {
@@ -1050,7 +1288,7 @@ async fn dispatch_callback(
                 ctx.db.set_forum_alert_mode(forum_id, next).await?;
             }
             let forums = ctx.db.list_forums().await?;
-            show_view(ctx, target, render_forums(&forums)).await;
+            show_view(ctx, target, render_forums(&forums, lang)).await;
         }
         Callback::ToggleForumNew(forum_id) => {
             if let Some(forum) = ctx.db.get_forum(forum_id).await? {
@@ -1059,12 +1297,12 @@ async fn dispatch_callback(
                     .await?;
             }
             let forums = ctx.db.list_forums().await?;
-            show_view(ctx, target, render_forums(&forums)).await;
+            show_view(ctx, target, render_forums(&forums, lang)).await;
         }
         Callback::RemoveForum(forum_id) => {
             ctx.db.remove_forum(forum_id).await?;
             let forums = ctx.db.list_forums().await?;
-            show_view(ctx, target, render_forums(&forums)).await;
+            show_view(ctx, target, render_forums(&forums, lang)).await;
         }
         Callback::Settings => {
             let settings = ctx.db.runtime_settings().await?;
@@ -1080,18 +1318,23 @@ async fn dispatch_callback(
             let data = load_menu_data(ctx).await?;
             show_view(ctx, target, render_menu(&data, now)).await;
         }
+        Callback::ToggleLang => {
+            ctx.db.set_lang(lang.toggle(), now).await?;
+            let data = load_menu_data(ctx).await?;
+            show_view(ctx, target, render_menu(&data, now)).await;
+        }
         Callback::BumpList => {
             let views = load_bump_views(ctx).await?;
-            show_view(ctx, target, render_bump_list(&views, now)).await;
+            show_view(ctx, target, render_bump_list(&views, now, lang)).await;
         }
         Callback::BumpConfirm(thread_id) => match ctx.lolz.get_thread(thread_id).await {
             Ok(dto) => {
                 let info = ThreadInfo::from(&dto);
                 ctx.db.upsert_thread_meta(&info, now).await?;
                 if is_bump_due(info.bump_can, info.bump_next_available, now) {
-                    show_view(ctx, target, render_bump_confirm(&info)).await;
+                    show_view(ctx, target, render_bump_confirm(&info, lang)).await;
                 } else {
-                    show_view(ctx, target, render_not_due(&info)).await;
+                    show_view(ctx, target, render_not_due(&info, lang)).await;
                 }
             }
             Err(error) => {
@@ -1100,10 +1343,11 @@ async fn dispatch_callback(
                     target,
                     RenderedView::with_keyboard(
                         format!(
-                            "Не удалось получить тему: {}",
+                            "{}: {}",
+                            lang.pick("Не удалось получить тему", "Failed to fetch thread"),
                             html_escape(&error.to_string())
                         ),
-                        back_keyboard(),
+                        back_keyboard(lang),
                     ),
                 )
                 .await;
@@ -1112,13 +1356,24 @@ async fn dispatch_callback(
         Callback::BumpNow(thread_id) => {
             let view = match manual_bump(ctx, thread_id).await {
                 Ok(ManualBumpOutcome::Bumped { .. }) => RenderedView::with_keyboard(
-                    "✅ <b>Бамп выполнен</b>\nДетали придут следующим уведомлением.",
-                    back_keyboard(),
+                    format!(
+                        "<h3>{}</h3><p>{}</p>",
+                        lang.pick("Бамп выполнен", "Bump completed"),
+                        lang.pick(
+                            "Детали придут следующим уведомлением.",
+                            "Details will arrive in the next notification."
+                        )
+                    ),
+                    back_keyboard(lang),
                 ),
-                Ok(ManualBumpOutcome::NotDue { info }) => render_not_due(&info),
+                Ok(ManualBumpOutcome::NotDue { info }) => render_not_due(&info, lang),
                 Err(error) => RenderedView::with_keyboard(
-                    format!("❌ Ошибка бампа: {}", html_escape(&error.to_string())),
-                    back_keyboard(),
+                    format!(
+                        "<h3>{}</h3><p><code>{}</code></p>",
+                        lang.pick("Ошибка бампа", "Bump failed"),
+                        html_escape(&error.to_string())
+                    ),
+                    back_keyboard(lang),
                 ),
             };
             show_view(ctx, target, view).await;
@@ -1126,7 +1381,7 @@ async fn dispatch_callback(
         Callback::RemoveBumpThread(thread_id) => {
             ctx.db.remove_bump_thread(thread_id).await?;
             let views = load_bump_views(ctx).await?;
-            show_view(ctx, target, render_bump_list(&views, now)).await;
+            show_view(ctx, target, render_bump_list(&views, now, lang)).await;
         }
     }
     Ok(())
