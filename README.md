@@ -84,15 +84,19 @@ sha256sum -c SHA256SUMS
 tar -xzf lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz
 cd lolz-bot-<tag>-x86_64-unknown-linux-gnu
 cp .env.example .env && chmod 600 .env
+# set ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN in .env
 ./lolz-bot check
 ./lolz-bot serve
 ```
 
-From source:
+From source (requires Rust `1.100+`, see `rust-toolchain.toml`):
 
 ```sh
+git clone https://github.com/vrosk-z/lolz-bot-rs.git
+cd lolz-bot-rs
 cp .env.example .env && chmod 600 .env
-cargo build --release
+# set ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN in .env
+cargo build --release --locked
 ./target/release/lolz-bot check
 ./target/release/lolz-bot serve
 ```
