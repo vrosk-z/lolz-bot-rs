@@ -1,9 +1,9 @@
 use lolz_bot::domain::bump::{bump_error_backoff, is_bump_due};
 use lolz_bot::domain::callback::Callback;
-use lolz_bot::domain::event::{EventPayload, PrivateMessagePreview, ReplyPreview};
+use lolz_bot::domain::event::{EventPayload, ReplyPreview};
 use lolz_bot::domain::settings::{
-    normalize_setting, parse_watch_events_or_all, AlertMode, QuietHours, KEY_PM_ALERTS,
-    KEY_PM_POLL_INTERVAL, KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_PAGES,
+    normalize_setting, parse_watch_events_or_all, AlertMode, QuietHours, KEY_QUIET_HOURS,
+    KEY_SUB_POLL_INTERVAL, KEY_TRACK_PAGES,
 };
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::text::{
@@ -76,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..19, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..17, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
             1 => Callback::Positions,
@@ -86,16 +86,15 @@ proptest! {
             5 => Callback::ToggleWatch(id),
             6 => Callback::Forums,
             7 => Callback::CycleForumAlert(id),
-            8 => Callback::RemoveForum(id),
-            9 => Callback::Settings,
-            10 => Callback::Status,
-            11 => Callback::TogglePause,
-            12 => Callback::BumpList,
-            13 => Callback::BumpConfirm(id),
-            15 => Callback::Conversations,
-            16 => Callback::OpenConversation(id),
-            17 => Callback::MarkConversationRead(id),
-            _ => Callback::BumpNow(id),
+            8 => Callback::ToggleForumNew(id),
+            9 => Callback::RemoveForum(id),
+            10 => Callback::Settings,
+            11 => Callback::Status,
+            12 => Callback::TogglePause,
+            13 => Callback::BumpList,
+            14 => Callback::BumpConfirm(id),
+            15 => Callback::BumpNow(id),
+            _ => Callback::RemoveBumpThread(id),
         };
         let encoded = callback.encode();
         prop_assert!(encoded.len() <= 64);
@@ -176,18 +175,9 @@ fn setting_values_are_validated_and_normalized() {
         normalize_setting(KEY_QUIET_HOURS, "23:00-9:00").expect("valid"),
         "23:00-09:00"
     );
-    assert_eq!(
-        normalize_setting(KEY_PM_POLL_INTERVAL, "30").expect("valid"),
-        "30"
-    );
-    assert!(normalize_setting(KEY_PM_POLL_INTERVAL, "29").is_err());
-    assert_eq!(
-        normalize_setting(KEY_PM_ALERTS, " ON ").expect("valid"),
-        "on"
-    );
-    assert_eq!(normalize_setting(KEY_PM_ALERTS, "0").expect("valid"), "off");
-    assert!(normalize_setting(KEY_PM_ALERTS, "maybe").is_err());
     assert!(normalize_setting("unknown", "1").is_err());
+    assert!(normalize_setting("pm_alerts", "on").is_err());
+    assert!(normalize_setting("pm_poll_interval_sec", "60").is_err());
 }
 
 #[test]
@@ -290,36 +280,6 @@ fn event_dedup_keys_are_stable() {
     assert_eq!(detected.kind(), "detected_bump");
     assert_eq!(thread_bumped.kind(), "thread_bumped");
     assert_eq!(sample_replies().kind(), "new_replies");
-
-    let private = EventPayload::NewPrivateMessages {
-        conversation_id: 10,
-        title: "t".to_owned(),
-        view_url: "u".to_owned(),
-        is_group: false,
-        messages: vec![
-            PrivateMessagePreview {
-                message_id: 3,
-                user_id: 2,
-                username: "x".to_owned(),
-                created_at: 100,
-                text: "a".to_owned(),
-            },
-            PrivateMessagePreview {
-                message_id: 9,
-                user_id: 2,
-                username: "x".to_owned(),
-                created_at: 200,
-                text: "b".to_owned(),
-            },
-        ],
-    };
-    assert_eq!(private.dedup_key(), "pm:10:9");
-    assert_eq!(private.kind(), "new_private_messages");
-    let json = serde_json::to_string(&private).expect("serialize pm");
-    assert_eq!(
-        serde_json::from_str::<EventPayload>(&json).expect("deserialize pm"),
-        private
-    );
 }
 
 #[test]

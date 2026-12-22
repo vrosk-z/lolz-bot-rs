@@ -14,12 +14,6 @@ pub const STATE_LAST_POLL_AT: &str = "last_poll_at";
 pub const STATE_LAST_POLL_ERROR: &str = "last_poll_error";
 /// Last bumper error.
 pub const STATE_LAST_BUMP_ERROR: &str = "last_bump_error";
-/// Last successful PM poll timestamp.
-pub const STATE_LAST_PM_AT: &str = "last_pm_at";
-/// Last PM poll error.
-pub const STATE_LAST_PM_ERROR: &str = "last_pm_error";
-/// Set once the PM poller has stored cursors for existing conversations.
-pub const STATE_PM_BASELINED: &str = "pm_baselined";
 
 impl Database {
     /// Read a raw job state value.

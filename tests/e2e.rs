@@ -7,65 +7,14 @@ use common::{
     callback_update, message_update, read_log, spawn_bot, stop_bot, wait_exit, wait_until,
     write_env_file, FakeTelegram, HttpResponse, TestServer, ADMIN_ID,
 };
-use lolz_bot::domain::settings::{KEY_PM_ALERTS, KEY_TRACK_PAGES};
+use lolz_bot::domain::settings::KEY_TRACK_PAGES;
 use lolz_bot::domain::subscription::WatchEvents;
-use lolz_bot::storage::pm::PmConversationUpdate;
-use lolz_bot::storage::state::{STATE_PM_BASELINED, STATE_TG_OFFSET};
+use lolz_bot::storage::state::STATE_TG_OFFSET;
 use lolz_bot::storage::{now_epoch, Database};
 use serde_json::{json, Value};
 
 fn respond(value: Value) -> HttpResponse {
     HttpResponse::json(200, value.to_string())
-}
-
-fn conversation_json(
-    conversation_id: i64,
-    title: &str,
-    update_date: i64,
-    unread: i64,
-    is_group: i64,
-    message_count: i64,
-) -> Value {
-    json!({
-        "conversation_id": conversation_id,
-        "conversation_title": title,
-        "creator_user_id": 9,
-        "creator_username": "buyer",
-        "conversation_create_date": 100,
-        "conversation_update_date": update_date,
-        "conversation_last_read_date": 0,
-        "conversation_online_count": 1,
-        "is_starred": 0,
-        "is_group": is_group,
-        "is_unread": unread,
-        "conversation_message_count": message_count,
-        "conversation_is_new": false,
-        "conversation_is_open": true,
-        "conversation_is_deleted": false,
-        "recipient": {"user_id": 9, "username": "buyer"},
-        "recipients": [],
-        "links": {
-            "permalink": format!("https://lolz.team/conversations/{conversation_id}/"),
-            "detail": "",
-            "messages": "",
-            "avatar": ""
-        }
-    })
-}
-
-fn message_json(id: i64, unread: i64, username: &str, text: &str) -> Value {
-    json!({
-        "message_id": id,
-        "conversation_id": 123,
-        "creator_user_id": 9,
-        "creator_username": username,
-        "message_create_date": 1_700_000_000_i64 + id,
-        "message_is_unread": unread,
-        "message_is_system": false,
-        "message_edit_date": 0,
-        "message_body": "",
-        "message_body_plain_text": text
-    })
 }
 
 fn thread_json(
@@ -101,99 +50,20 @@ fn thread_json(
 }
 
 #[tokio::test]
-async fn e2e_commands_callbacks_and_private_messages() {
+async fn e2e_commands_callbacks_and_access_control() {
     let dir = tempfile::tempdir().expect("temp dir");
     let db_path = dir.path().join("bot.db");
-    {
-        let db = Database::connect(&db_path).await.expect("seed db");
-        let now = now_epoch();
-        db.set_setting_validated(KEY_PM_ALERTS, "off", now)
-            .await
-            .expect("disable background pm polling");
-        db.close().await;
-    }
 
     let telegram = FakeTelegram::start();
     telegram.push_update(message_update(1, ADMIN_ID, ADMIN_ID, "/menu"));
     telegram.push_update(message_update(2, 999, 999, "/menu"));
     telegram.push_update(message_update(3, ADMIN_ID, ADMIN_ID, "/status"));
     telegram.push_update(message_update(4, ADMIN_ID, ADMIN_ID, "/pm"));
-    telegram.push_update(message_update(5, ADMIN_ID, ADMIN_ID, "/pm show 123"));
-    telegram.push_update(message_update(
-        6,
-        ADMIN_ID,
-        ADMIN_ID,
-        "/pm reply 123 Привет из e2e",
-    ));
-    telegram.push_update(message_update(7, ADMIN_ID, ADMIN_ID, "/pm read 123"));
-    telegram.push_update(message_update(
-        8,
-        ADMIN_ID,
-        ADMIN_ID,
-        "/pm start @buyer Первое сообщение",
-    ));
-    telegram.push_update(callback_update(9, ADMIN_ID, ADMIN_ID, "status"));
-    telegram.push_update(callback_update(10, ADMIN_ID, ADMIN_ID, "pmshow:123"));
-    telegram.push_update(callback_update(11, 999, 999, "status"));
+    telegram.push_update(callback_update(5, ADMIN_ID, ADMIN_ID, "status"));
+    telegram.push_update(callback_update(6, 999, 999, "status"));
 
-    let lolz = TestServer::start(Arc::new(|request| {
-        let path = request.path.split('?').next().unwrap_or_default();
-        match (request.method.as_str(), path) {
-            ("GET", "/conversations") => respond(json!({
-                "conversations": [
-                    conversation_json(123, "Deal", 1_700_000_100, 1, 0, 2),
-                    conversation_json(124, "Group", 1_700_000_050, 0, 1, 5)
-                ]
-            })),
-            ("GET", "/conversations/123") => respond(json!({
-                "conversation": conversation_json(123, "Deal", 1_700_000_100, 1, 0, 2)
-            })),
-            ("GET", "/conversations/123/messages") => respond(json!({
-                "messages": [
-                    message_json(52, 0, "owner", "Второе"),
-                    message_json(51, 1, "buyer", "Приветствие")
-                ]
-            })),
-            ("POST", "/conversations/123/messages") => {
-                let body = request.json();
-                let text = body
-                    .get("message_body")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                respond(json!({
-                    "message": {
-                        "message_id": 60,
-                        "conversation_id": 123,
-                        "creator_user_id": 1,
-                        "creator_username": "owner",
-                        "message_create_date": 1_700_000_200_i64,
-                        "message_is_unread": 0,
-                        "message_is_system": false,
-                        "message_edit_date": 0,
-                        "message_body": text,
-                        "message_body_plain_text": text
-                    }
-                }))
-            }
-            ("POST", "/conversations/123/read") => respond(json!({
-                "status": "ok",
-                "message": "Changes Saved"
-            })),
-            ("GET", "/users/find") => respond(json!({
-                "users": [
-                    {"user_id": 10, "username": "buyer2"},
-                    {"user_id": 9, "username": "buyer"}
-                ]
-            })),
-            ("POST", "/conversations/start") => {
-                let body = request.json();
-                assert_eq!(body.get("user_id").and_then(Value::as_i64), Some(9));
-                respond(json!({
-                    "conversation": conversation_json(123, "Deal", 1_700_000_200, 0, 0, 3)
-                }))
-            }
-            _ => HttpResponse::json(404, r#"{"errors":["not found"]}"#),
-        }
+    let lolz = TestServer::start(Arc::new(|_| {
+        HttpResponse::json(404, r#"{"errors":["not found"]}"#)
     }));
 
     let env_path = write_env_file(dir.path(), &telegram.base_url(), &lolz.base_url(), &db_path);
@@ -211,7 +81,7 @@ async fn e2e_commands_callbacks_and_private_messages() {
             .iter()
             .filter(|request| request.path.ends_with("/answerCallbackQuery"))
             .count();
-        sends >= 7 && edits >= 2 && answers >= 3
+        sends >= 3 && edits >= 1 && answers >= 2
     });
     let status = stop_bot(child, &log_path);
     assert!(
@@ -227,7 +97,7 @@ async fn e2e_commands_callbacks_and_private_messages() {
     );
 
     let sends = telegram.sends();
-    assert_eq!(sends.len(), 7, "unexpected sends: {sends:?}");
+    assert_eq!(sends.len(), 3, "unexpected sends: {sends:?}");
     assert!(sends
         .iter()
         .all(|body| { body.get("chat_id").and_then(Value::as_i64) == Some(ADMIN_ID) }));
@@ -235,20 +105,13 @@ async fn e2e_commands_callbacks_and_private_messages() {
     let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
     assert!(has("lolz-bot"), "menu send missing: {texts:?}");
     assert!(has("Статус"), "status send missing: {texts:?}");
-    assert!(has("Диалоги"), "pm list send missing: {texts:?}");
-    assert!(has("непрочитано"), "unread marker missing: {texts:?}");
-    assert!(has("Приветствие"), "pm show send missing: {texts:?}");
     assert!(
-        has("Сообщение отправлено"),
-        "pm reply send missing: {texts:?}"
+        has("Неизвестная команда") && has("/pm"),
+        "removed pm command still handled: {texts:?}"
     );
     assert!(
-        has("отмечен прочитанным"),
-        "pm read send missing: {texts:?}"
-    );
-    assert!(
-        has("Диалог с <b>buyer</b>"),
-        "pm start send missing: {texts:?}"
+        !texts.iter().any(|text| text.contains("Диалоги")),
+        "pm UI still present: {texts:?}"
     );
 
     let edits = telegram
@@ -257,18 +120,13 @@ async fn e2e_commands_callbacks_and_private_messages() {
         .filter(|request| request.path.ends_with("/editMessageText"))
         .map(|request| request.json())
         .collect::<Vec<_>>();
-    let edits_status = edits.iter().any(|body| {
-        body.get("text")
-            .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("Статус"))
-    });
-    let edits_pm = edits.iter().any(|body| {
-        body.get("text")
-            .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("Диалог · Deal"))
-    });
-    assert!(edits_status, "status callback did not edit the message");
-    assert!(edits_pm, "pm callback did not edit the message");
+    assert_eq!(edits.len(), 1, "unexpected edits: {edits:?}");
+    let status_text = edits[0]
+        .get("text")
+        .and_then(Value::as_str)
+        .expect("status text");
+    assert!(status_text.contains("Статус"));
+    assert!(!status_text.contains("Диалоги") && !status_text.contains("Личные"));
 
     let answers = telegram
         .server
@@ -280,39 +138,19 @@ async fn e2e_commands_callbacks_and_private_messages() {
     assert!(answers
         .iter()
         .any(|body| { body.get("text").and_then(Value::as_str) == Some("Нет доступа") }));
-
-    let lolz_requests = lolz.requests();
-    let sent_messages = lolz_requests
-        .iter()
-        .filter(|request| {
-            request.method == "POST"
-                && request.path.split('?').next() == Some("/conversations/123/messages")
-        })
-        .map(|request| request.json())
-        .collect::<Vec<_>>();
-    let bodies = sent_messages
-        .iter()
-        .filter_map(|body| body.get("message_body").and_then(Value::as_str))
-        .collect::<Vec<_>>();
     assert!(
-        bodies.contains(&"Привет из e2e"),
-        "reply missing: {bodies:?}"
+        lolz.requests().is_empty(),
+        "command handling unexpectedly called lolz api: {:?}",
+        lolz.requests()
+            .iter()
+            .map(|request| format!("{} {}", request.method, request.path))
+            .collect::<Vec<_>>()
     );
-    assert!(
-        bodies.contains(&"Первое сообщение"),
-        "start message missing: {bodies:?}"
-    );
-    assert!(lolz_requests
-        .iter()
-        .any(|request| { request.method == "POST" && request.path == "/conversations/123/read" }));
-    assert!(lolz_requests
-        .iter()
-        .any(|request| { request.method == "POST" && request.path == "/conversations/start" }));
 
     let db = Database::connect(&db_path).await.expect("reopen db");
     assert_eq!(
         db.get_state_i64(STATE_TG_OFFSET).await.expect("offset"),
-        Some(12)
+        Some(7)
     );
     db.close().await;
 }
@@ -332,24 +170,6 @@ async fn e2e_background_jobs_deliver_events_once() {
             .await
             .expect("subscription");
         db.add_bump_thread(600, now).await.expect("bump thread");
-        db.set_state(STATE_PM_BASELINED, "1", now)
-            .await
-            .expect("pm baseline flag");
-        let mut tx = db.begin_immediate().await.expect("tx");
-        Database::upsert_pm_conversation_tx(
-            &mut tx,
-            &PmConversationUpdate {
-                conversation_id: 123,
-                title: "Deal".to_owned(),
-                is_group: false,
-                last_message_id: 50,
-                last_update_date: 1000,
-            },
-            now,
-        )
-        .await
-        .expect("pm cursor");
-        tx.commit().await.expect("commit");
         db.close().await;
     }
 
@@ -380,15 +200,6 @@ async fn e2e_background_jobs_deliver_events_once() {
                     "is_first_post": false
                 }]
             })),
-            ("GET", "/conversations") => respond(json!({
-                "conversations": [conversation_json(123, "Deal", 2000, 1, 0, 3)]
-            })),
-            ("GET", "/conversations/123/messages") => respond(json!({
-                "messages": [
-                    message_json(51, 1, "buyer", "Личное сообщение"),
-                    message_json(50, 0, "buyer", "старое")
-                ]
-            })),
             _ => HttpResponse::json(404, r#"{"errors":["not found"]}"#),
         }
     }));
@@ -396,12 +207,12 @@ async fn e2e_background_jobs_deliver_events_once() {
     let env_path = write_env_file(dir.path(), &telegram.base_url(), &lolz.base_url(), &db_path);
     let (child, log_path) = spawn_bot(dir.path(), &env_path, "serve");
 
-    let delivered = wait_until(Duration::from_secs(10), || telegram.sends().len() >= 3);
+    let delivered = wait_until(Duration::from_secs(10), || telegram.sends().len() >= 2);
     std::thread::sleep(Duration::from_millis(150));
     let status = stop_bot(child, &log_path);
     assert!(
         delivered,
-        "notifier did not deliver 3 events; sent={:?}, lolz={:?}, log:\n{}",
+        "notifier did not deliver 2 events; sent={:?}, lolz={:?}, log:\n{}",
         telegram.sent_texts(),
         lolz.requests()
             .iter()
@@ -416,12 +227,14 @@ async fn e2e_background_jobs_deliver_events_once() {
     );
 
     let texts = telegram.sent_texts();
-    assert_eq!(texts.len(), 3, "unexpected sends: {texts:?}");
+    assert_eq!(texts.len(), 2, "unexpected sends: {texts:?}");
     let has = |needle: &str| texts.iter().any(|text| text.contains(needle));
     assert!(has("Тема поднята"), "own bump missing: {texts:?}");
     assert!(has("Новые ответы"), "replies missing: {texts:?}");
-    assert!(has("Новое сообщение"), "pm missing: {texts:?}");
-    assert!(has("Личное сообщение"), "pm text missing: {texts:?}");
+    assert!(
+        !texts.iter().any(|text| text.contains("Личное сообщение")),
+        "pm event still delivered: {texts:?}"
+    );
 
     let lolz_requests = lolz.requests();
     assert!(lolz_requests
@@ -447,12 +260,6 @@ async fn e2e_background_jobs_deliver_events_once() {
         .expect("subscription")
         .expect("row");
     assert_eq!(subscription.cursor_post_id, 60);
-    let pm_row = db
-        .get_pm_conversation(123)
-        .await
-        .expect("pm row")
-        .expect("row");
-    assert_eq!(pm_row.last_message_id, 51);
     db.close().await;
 }
 

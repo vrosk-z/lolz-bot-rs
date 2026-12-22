@@ -94,9 +94,3 @@ pub fn parse_thread_ref(input: &str) -> Result<ThreadId, ThreadRefError> {
 pub fn canonical_thread_url(thread_id: ThreadId) -> String {
     format!("https://lolz.team/threads/{}/", thread_id.get())
 }
-
-/// Canonical public URL for a private conversation.
-#[must_use]
-pub fn canonical_conversation_url(conversation_id: i64) -> String {
-    format!("https://lolz.team/conversations/{conversation_id}/")
-}

@@ -10,10 +10,8 @@ use serde::Deserialize;
 
 use super::error::LolzError;
 use super::models::{
-    BumpResponse, ConversationDto, ConversationMessageDto, ConversationMessageResponse,
-    ConversationMessagesResponse, ConversationResponse, ConversationsResponse, FindUsersResponse,
-    ForumDto, ForumResponse, PostDto, PostsResponse, SaveChangesResponse, ThreadDto,
-    ThreadResponse, ThreadsResponse, UserDto,
+    BumpResponse, ForumDto, ForumResponse, PostDto, PostsResponse, ThreadDto, ThreadResponse,
+    ThreadsResponse,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -143,123 +141,6 @@ impl LolzClient {
     pub async fn bump_thread(&self, thread_id: i64) -> Result<BumpResponse, LolzError> {
         self.send_json(self.request(reqwest::Method::POST, &format!("/threads/{thread_id}/bump")))
             .await
-    }
-
-    /// Fetch one page of the account's private conversations.
-    ///
-    /// Requires the `read` and `conversate` scopes.
-    pub async fn list_conversations(
-        &self,
-        page: u32,
-        limit: u32,
-    ) -> Result<Vec<ConversationDto>, LolzError> {
-        let response: ConversationsResponse = self
-            .send_json(
-                self.request(reqwest::Method::GET, "/conversations")
-                    .query(&[("page", page.to_string()), ("limit", limit.to_string())]),
-            )
-            .await?;
-        Ok(response.conversations)
-    }
-
-    /// Fetch a single private conversation.
-    pub async fn get_conversation(
-        &self,
-        conversation_id: i64,
-    ) -> Result<Option<ConversationDto>, LolzError> {
-        let response: ConversationResponse = self
-            .send_json(self.request(
-                reqwest::Method::GET,
-                &format!("/conversations/{conversation_id}"),
-            ))
-            .await?;
-        Ok(response.conversation)
-    }
-
-    /// Fetch one page of conversation messages in the requested order.
-    ///
-    /// `order` is `natural` (oldest first) or `natural_reverse` (newest first).
-    pub async fn get_conversation_messages(
-        &self,
-        conversation_id: i64,
-        page: u32,
-        limit: u32,
-        order: &str,
-    ) -> Result<Vec<ConversationMessageDto>, LolzError> {
-        let response: ConversationMessagesResponse = self
-            .send_json(
-                self.request(
-                    reqwest::Method::GET,
-                    &format!("/conversations/{conversation_id}/messages"),
-                )
-                .query(&[
-                    ("page", page.to_string()),
-                    ("limit", limit.to_string()),
-                    ("order", order.to_owned()),
-                ]),
-            )
-            .await?;
-        Ok(response.messages)
-    }
-
-    /// Send a private message. Requires the `post` and `conversate` scopes.
-    pub async fn send_conversation_message(
-        &self,
-        conversation_id: i64,
-        body: &str,
-        reply_message_id: Option<i64>,
-    ) -> Result<Option<ConversationMessageDto>, LolzError> {
-        let payload = match reply_message_id {
-            Some(reply_id) => serde_json::json!({
-                "message_body": body,
-                "reply_message_id": reply_id,
-            }),
-            None => serde_json::json!({"message_body": body}),
-        };
-        let response: ConversationMessageResponse = self
-            .send_json(
-                self.request(
-                    reqwest::Method::POST,
-                    &format!("/conversations/{conversation_id}/messages"),
-                )
-                .json(&payload),
-            )
-            .await?;
-        Ok(response.message)
-    }
-
-    /// Start or reopen a personal conversation with a user.
-    pub async fn start_conversation(&self, user_id: i64) -> Result<ConversationDto, LolzError> {
-        let payload = serde_json::json!({"user_id": user_id});
-        let response: ConversationResponse = self
-            .send_json(
-                self.request(reqwest::Method::POST, "/conversations/start")
-                    .json(&payload),
-            )
-            .await?;
-        response.conversation.ok_or(LolzError::Decode)
-    }
-
-    /// Mark a conversation as read.
-    pub async fn mark_conversation_read(&self, conversation_id: i64) -> Result<(), LolzError> {
-        let _: SaveChangesResponse = self
-            .send_json(self.request(
-                reqwest::Method::POST,
-                &format!("/conversations/{conversation_id}/read"),
-            ))
-            .await?;
-        Ok(())
-    }
-
-    /// Find users by username prefix.
-    pub async fn find_users(&self, username: &str) -> Result<Vec<UserDto>, LolzError> {
-        let response: FindUsersResponse = self
-            .send_json(
-                self.request(reqwest::Method::GET, "/users/find")
-                    .query(&[("username", username)]),
-            )
-            .await?;
-        Ok(response.users)
     }
 }
 

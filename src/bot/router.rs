@@ -6,9 +6,7 @@ use frankenstein::types::{CallbackQuery, MaybeInaccessibleMessage, Message};
 use frankenstein::updates::{Update, UpdateContent};
 use tokio_util::sync::CancellationToken;
 
-use crate::bot::commands::{
-    parse_command, BumpAction, Command, ForumAction, PmAction, SettingsAction,
-};
+use crate::bot::commands::{parse_command, BumpAction, Command, ForumAction, SettingsAction};
 use crate::context::AppContext;
 use crate::domain::bump::is_bump_due;
 use crate::domain::callback::Callback;
@@ -18,27 +16,22 @@ use crate::domain::text::{html_escape, truncate_chars};
 use crate::domain::thread::ThreadInfo;
 use crate::domain::thread_ref::{parse_thread_ref, ThreadRefError};
 use crate::jobs::bumper::{manual_bump, ManualBumpOutcome};
-use crate::lolz::models::{ConversationMessageDto, UserDto};
-use crate::lolz::LolzError;
 use crate::presentation::time::fmt_datetime_msk;
 use crate::presentation::views::{
-    render_bump_confirm, render_bump_list, render_conversation, render_conversations,
-    render_forums, render_help, render_menu, render_positions, render_recent_bumps,
-    render_settings, render_status, render_subscriptions, render_thread_card, render_top,
-    BumpThreadView, MenuData, RenderedView, StatusData, SubscriptionView, ThreadCard,
+    render_bump_confirm, render_bump_list, render_forums, render_help, render_menu,
+    render_positions, render_recent_bumps, render_settings, render_status, render_subscriptions,
+    render_thread_card, render_top, BumpThreadView, MenuData, RenderedView, StatusData,
+    SubscriptionView, ThreadCard,
 };
 use crate::storage::state::{
-    STATE_LAST_BUMP_ERROR, STATE_LAST_PM_AT, STATE_LAST_PM_ERROR, STATE_LAST_POLL_AT,
-    STATE_LAST_POLL_ERROR, STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR, STATE_TG_OFFSET,
+    STATE_LAST_BUMP_ERROR, STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR, STATE_LAST_TRACK_AT,
+    STATE_LAST_TRACK_ERROR, STATE_TG_OFFSET,
 };
 use crate::storage::{now_epoch, StorageError};
 use crate::telegram::markup::{callback_button, keyboard, url_button};
 use crate::telegram::TelegramError;
 
 const POLL_TIMEOUT_SECS: u32 = 25;
-const PM_LIST_LIMIT: u32 = 10;
-const PM_MESSAGE_FETCH_LIMIT: u32 = 20;
-const PM_SHOW_MESSAGES: usize = 8;
 
 /// Run the Telegram long-polling loop until cancelled or the bot stops.
 pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<(), TelegramError> {
@@ -55,7 +48,6 @@ pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<
         ("bump".to_owned(), "Автобамп тем".to_owned()),
         ("top".to_owned(), "Топ бамперов".to_owned()),
         ("bumps".to_owned(), "Последние бампы".to_owned()),
-        ("pm".to_owned(), "Личные сообщения".to_owned()),
         ("settings".to_owned(), "Настройки".to_owned()),
         ("status".to_owned(), "Статус".to_owned()),
     ];
@@ -198,9 +190,6 @@ async fn dispatch_command(ctx: &AppContext, command: Command) -> Result<(), Stor
         Command::Bumps(forum) => {
             handle_top_command(ctx, forum.as_deref(), true, now).await?;
         }
-        Command::Pm(action) => {
-            handle_pm_command(ctx, action).await?;
-        }
         Command::Settings(action) => handle_settings_command(ctx, action, now).await?,
         Command::Invalid(usage) => {
             reply_text(
@@ -295,7 +284,6 @@ async fn load_menu_data(ctx: &AppContext) -> Result<MenuData, StorageError> {
         ctx.db.get_state(STATE_LAST_POLL_ERROR).await?,
         ctx.db.get_state(STATE_LAST_TRACK_ERROR).await?,
         ctx.db.get_state(STATE_LAST_BUMP_ERROR).await?,
-        ctx.db.get_state(STATE_LAST_PM_ERROR).await?,
     ]);
     Ok(MenuData {
         paused: settings.paused,
@@ -310,7 +298,7 @@ async fn load_menu_data(ctx: &AppContext) -> Result<MenuData, StorageError> {
     })
 }
 
-fn first_error(errors: [Option<String>; 4]) -> Option<String> {
+fn first_error(errors: [Option<String>; 3]) -> Option<String> {
     errors
         .into_iter()
         .flatten()
@@ -326,14 +314,11 @@ async fn load_status_data(ctx: &AppContext) -> Result<StatusData, StorageError> 
     let tg_offset = ctx.db.get_state_i64(STATE_TG_OFFSET).await?.unwrap_or(0);
     let last_poll_at = ctx.db.get_state_i64(STATE_LAST_POLL_AT).await?;
     let last_track_at = ctx.db.get_state_i64(STATE_LAST_TRACK_AT).await?;
-    let last_pm_at = ctx.db.get_state_i64(STATE_LAST_PM_AT).await?;
     let clean = |value: Option<String>| value.filter(|text| !text.trim().is_empty());
     let last_poll_error = clean(ctx.db.get_state(STATE_LAST_POLL_ERROR).await?);
     let last_track_error = clean(ctx.db.get_state(STATE_LAST_TRACK_ERROR).await?);
     let last_bump_error = clean(ctx.db.get_state(STATE_LAST_BUMP_ERROR).await?);
-    let last_pm_error = clean(ctx.db.get_state(STATE_LAST_PM_ERROR).await?);
     Ok(StatusData {
-        pm_alerts: settings.pm_alerts,
         settings,
         subscriptions,
         forums,
@@ -345,8 +330,6 @@ async fn load_status_data(ctx: &AppContext) -> Result<StatusData, StorageError> 
         last_poll_error,
         last_track_error,
         last_bump_error,
-        last_pm_at,
-        last_pm_error,
     })
 }
 
@@ -808,221 +791,6 @@ fn render_not_due(info: &ThreadInfo) -> RenderedView {
     RenderedView::with_keyboard(text, back_keyboard())
 }
 
-fn parse_positive_id(raw: &str) -> Option<i64> {
-    raw.trim().parse::<i64>().ok().filter(|value| *value > 0)
-}
-
-fn lolz_error_text(error: &LolzError, pm: bool) -> String {
-    let message = error.to_string();
-    if pm && matches!(error, LolzError::Forbidden { .. }) {
-        format!("{message}. Для диалогов токену нужны права read, post и conversate")
-    } else {
-        message
-    }
-}
-
-fn pm_error_view(prefix: &str, error: &LolzError) -> RenderedView {
-    RenderedView::with_keyboard(
-        format!("{prefix}: {}", html_escape(&lolz_error_text(error, true))),
-        back_keyboard(),
-    )
-}
-
-async fn reply_pm_error(ctx: &AppContext, prefix: &str, error: &LolzError) {
-    reply_text(
-        ctx,
-        format!("{prefix}: {}", html_escape(&lolz_error_text(error, true))),
-    )
-    .await;
-}
-
-async fn load_conversations_list(ctx: &AppContext) -> Result<RenderedView, LolzError> {
-    let conversations = ctx.lolz.list_conversations(1, PM_LIST_LIMIT).await?;
-    Ok(render_conversations(&conversations))
-}
-
-async fn load_conversation_view(
-    ctx: &AppContext,
-    conversation_id: i64,
-) -> Result<RenderedView, LolzError> {
-    let conversation = ctx
-        .lolz
-        .get_conversation(conversation_id)
-        .await?
-        .ok_or(LolzError::NotFound)?;
-    let mut messages = ctx
-        .lolz
-        .get_conversation_messages(
-            conversation_id,
-            1,
-            PM_MESSAGE_FETCH_LIMIT,
-            "natural_reverse",
-        )
-        .await?;
-    messages.sort_by_key(|message| message.message_id);
-    let start = messages.len().saturating_sub(PM_SHOW_MESSAGES);
-    let recent: Vec<ConversationMessageDto> = messages.into_iter().skip(start).collect();
-    Ok(render_conversation(&conversation, &recent))
-}
-
-async fn resolve_pm_recipient(ctx: &AppContext, raw: &str) -> Result<Option<UserDto>, LolzError> {
-    let trimmed = raw.trim();
-    if let Ok(user_id) = trimmed.parse::<i64>() {
-        return Ok((user_id > 0).then(|| UserDto {
-            user_id,
-            username: user_id.to_string(),
-        }));
-    }
-    let username = trimmed.strip_prefix('@').unwrap_or(trimmed);
-    if username.is_empty() {
-        return Ok(None);
-    }
-    let users = ctx.lolz.find_users(username).await?;
-    Ok(users
-        .into_iter()
-        .find(|user| user.username.eq_ignore_ascii_case(username)))
-}
-
-async fn handle_pm_command(ctx: &AppContext, action: PmAction) -> Result<(), StorageError> {
-    match action {
-        PmAction::List => match load_conversations_list(ctx).await {
-            Ok(view) => reply_view(ctx, view).await,
-            Err(error) => reply_pm_error(ctx, "Не удалось получить диалоги", &error).await,
-        },
-        PmAction::Show(raw) => {
-            let Some(conversation_id) = parse_positive_id(&raw) else {
-                reply_text(ctx, "ID диалога должен быть положительным числом.").await;
-                return Ok(());
-            };
-            match load_conversation_view(ctx, conversation_id).await {
-                Ok(view) => reply_view(ctx, view).await,
-                Err(error) => reply_pm_error(ctx, "Не удалось получить диалог", &error).await,
-            }
-        }
-        PmAction::Read(raw) => {
-            let Some(conversation_id) = parse_positive_id(&raw) else {
-                reply_text(ctx, "ID диалога должен быть положительным числом.").await;
-                return Ok(());
-            };
-            match ctx.lolz.mark_conversation_read(conversation_id).await {
-                Ok(()) => {
-                    reply_text(
-                        ctx,
-                        format!("Диалог <code>{conversation_id}</code> отмечен прочитанным."),
-                    )
-                    .await;
-                }
-                Err(error) => {
-                    reply_pm_error(ctx, "Не удалось отметить диалог прочитанным", &error).await;
-                }
-            }
-        }
-        PmAction::Reply {
-            conversation_id,
-            text,
-        } => {
-            let Some(conversation_id) = parse_positive_id(&conversation_id) else {
-                reply_text(ctx, "ID диалога должен быть положительным числом.").await;
-                return Ok(());
-            };
-            if text.trim().is_empty() {
-                reply_text(ctx, "Текст сообщения не должен быть пустым.").await;
-                return Ok(());
-            }
-            match ctx
-                .lolz
-                .send_conversation_message(conversation_id, &text, None)
-                .await
-            {
-                Ok(_) => {
-                    let view = RenderedView::with_keyboard(
-                        format!("✉️ Сообщение отправлено в диалог <code>{conversation_id}</code>."),
-                        keyboard(vec![
-                            vec![callback_button(
-                                "Открыть диалог",
-                                Callback::OpenConversation(conversation_id).encode(),
-                            )],
-                            vec![
-                                callback_button("✉️ Диалоги", Callback::Conversations.encode()),
-                                callback_button("🏠 Меню", Callback::Menu.encode()),
-                            ],
-                        ]),
-                    );
-                    reply_view(ctx, view).await;
-                }
-                Err(error) => {
-                    reply_pm_error(ctx, "Не удалось отправить сообщение", &error).await;
-                }
-            }
-        }
-        PmAction::Start { recipient, text } => {
-            if text.trim().is_empty() {
-                reply_text(ctx, "Текст сообщения не должен быть пустым.").await;
-                return Ok(());
-            }
-            let user = match resolve_pm_recipient(ctx, &recipient).await {
-                Ok(Some(user)) => user,
-                Ok(None) => {
-                    let name = recipient.trim().trim_start_matches('@');
-                    reply_text(
-                        ctx,
-                        format!("Пользователь <b>{}</b> не найден.", html_escape(name)),
-                    )
-                    .await;
-                    return Ok(());
-                }
-                Err(error) => {
-                    reply_pm_error(ctx, "Не удалось найти пользователя", &error).await;
-                    return Ok(());
-                }
-            };
-            match ctx.lolz.start_conversation(user.user_id).await {
-                Ok(conversation) => {
-                    match ctx
-                        .lolz
-                        .send_conversation_message(conversation.conversation_id, &text, None)
-                        .await
-                    {
-                        Ok(_) => {
-                            let view = RenderedView::with_keyboard(
-                                format!(
-                                    "✉️ Диалог с <b>{}</b> (<code>{}</code>) создан, сообщение отправлено.",
-                                    html_escape(&user.username),
-                                    conversation.conversation_id
-                                ),
-                                keyboard(vec![
-                                    vec![callback_button(
-                                        "Открыть диалог",
-                                        Callback::OpenConversation(conversation.conversation_id)
-                                            .encode(),
-                                    )],
-                                    vec![callback_button("🏠 Меню", Callback::Menu.encode())],
-                                ]),
-                            );
-                            reply_view(ctx, view).await;
-                        }
-                        Err(error) => {
-                            reply_text(
-                                ctx,
-                                format!(
-                                    "Диалог <code>{}</code> создан, но отправить сообщение не удалось: {}",
-                                    conversation.conversation_id,
-                                    html_escape(&lolz_error_text(&error, true))
-                                ),
-                            )
-                            .await;
-                        }
-                    }
-                }
-                Err(error) => {
-                    reply_pm_error(ctx, "Не удалось начать диалог", &error).await;
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
 async fn handle_top_command(
     ctx: &AppContext,
     raw_forum: Option<&str>,
@@ -1352,53 +1120,6 @@ async fn dispatch_callback(
             ctx.db.remove_bump_thread(thread_id).await?;
             let views = load_bump_views(ctx).await?;
             show_view(ctx, target, render_bump_list(&views, now)).await;
-        }
-        Callback::Conversations => match load_conversations_list(ctx).await {
-            Ok(view) => show_view(ctx, target, view).await,
-            Err(error) => {
-                show_view(
-                    ctx,
-                    target,
-                    pm_error_view("Не удалось получить диалоги", &error),
-                )
-                .await;
-            }
-        },
-        Callback::OpenConversation(conversation_id) => {
-            match load_conversation_view(ctx, conversation_id).await {
-                Ok(view) => show_view(ctx, target, view).await,
-                Err(error) => {
-                    show_view(
-                        ctx,
-                        target,
-                        pm_error_view("Не удалось получить диалог", &error),
-                    )
-                    .await;
-                }
-            }
-        }
-        Callback::MarkConversationRead(conversation_id) => {
-            match ctx.lolz.mark_conversation_read(conversation_id).await {
-                Ok(()) => match load_conversation_view(ctx, conversation_id).await {
-                    Ok(view) => show_view(ctx, target, view).await,
-                    Err(error) => {
-                        show_view(
-                            ctx,
-                            target,
-                            pm_error_view("Не удалось получить диалог", &error),
-                        )
-                        .await;
-                    }
-                },
-                Err(error) => {
-                    show_view(
-                        ctx,
-                        target,
-                        pm_error_view("Не удалось отметить диалог прочитанным", &error),
-                    )
-                    .await;
-                }
-            }
         }
     }
     Ok(())

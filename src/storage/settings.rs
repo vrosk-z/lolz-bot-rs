@@ -6,9 +6,8 @@ use sqlx::FromRow;
 
 use crate::domain::settings::{
     normalize_setting, QuietHours, SettingsValueError, DEFAULT_BUMP_POLL_INTERVAL,
-    DEFAULT_PM_POLL_INTERVAL, DEFAULT_SUB_POLL_INTERVAL, DEFAULT_TRACK_INTERVAL,
-    DEFAULT_TRACK_PAGES, KEY_BUMP_POLL_INTERVAL, KEY_PAUSED, KEY_PM_ALERTS, KEY_PM_POLL_INTERVAL,
-    KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_INTERVAL, KEY_TRACK_PAGES,
+    DEFAULT_SUB_POLL_INTERVAL, DEFAULT_TRACK_INTERVAL, DEFAULT_TRACK_PAGES, KEY_BUMP_POLL_INTERVAL,
+    KEY_PAUSED, KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_INTERVAL, KEY_TRACK_PAGES,
 };
 
 use super::{Database, StorageError, StorageResult};
@@ -34,10 +33,6 @@ pub struct RuntimeSettings {
     pub quiet_hours: Option<QuietHours>,
     /// Whether background notifications are paused.
     pub paused: bool,
-    /// PM polling interval in seconds.
-    pub pm_poll_interval_sec: i64,
-    /// Whether private message notifications are enabled.
-    pub pm_alerts: bool,
 }
 
 impl Default for RuntimeSettings {
@@ -49,8 +44,6 @@ impl Default for RuntimeSettings {
             bump_poll_interval_sec: DEFAULT_BUMP_POLL_INTERVAL,
             quiet_hours: None,
             paused: false,
-            pm_poll_interval_sec: DEFAULT_PM_POLL_INTERVAL,
-            pm_alerts: true,
         }
     }
 }
@@ -138,11 +131,6 @@ impl Database {
             Some("1") => true,
             Some(_) => return Err(StorageError::InvalidData("paused must be 0 or 1")),
         };
-        let pm_alerts = match map.get(KEY_PM_ALERTS).map(String::as_str) {
-            None | Some("on") | Some("1") => true,
-            Some("off") | Some("0") => false,
-            Some(_) => return Err(StorageError::InvalidData("pm_alerts must be on or off")),
-        };
         Ok(RuntimeSettings {
             sub_poll_interval_sec: int_setting(
                 KEY_SUB_POLL_INTERVAL,
@@ -160,13 +148,6 @@ impl Database {
             )?,
             quiet_hours,
             paused,
-            pm_poll_interval_sec: int_setting(
-                KEY_PM_POLL_INTERVAL,
-                DEFAULT_PM_POLL_INTERVAL,
-                30,
-                3600,
-            )?,
-            pm_alerts,
         })
     }
 }

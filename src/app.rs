@@ -11,7 +11,6 @@ use crate::config::{Config, ConfigError};
 use crate::context::AppContext;
 use crate::jobs::bumper::run_bumper;
 use crate::jobs::notifier::run_notifier;
-use crate::jobs::pm::run_pm;
 use crate::jobs::poller::run_poller;
 use crate::jobs::tracker::run_tracker;
 use crate::lolz::{LolzClient, LolzError};
@@ -192,15 +191,6 @@ pub async fn run(config: Config) -> Result<(), AppError> {
             "notifier"
         });
     }
-    {
-        let ctx = Arc::clone(&ctx);
-        let token = cancel.child_token();
-        jobs.spawn(async move {
-            run_pm(ctx, token).await;
-            "pm"
-        });
-    }
-
     let result = supervise(
         run_bot(Arc::clone(&ctx), cancel.child_token()),
         &cancel,
@@ -235,7 +225,7 @@ mod tests {
         let job_cancel = cancel.clone();
         jobs.spawn(async move {
             job_cancel.cancelled().await;
-            "pm"
+            "notifier"
         });
         let bot_cancel = cancel.clone();
         cancel.cancel();
