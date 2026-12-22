@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use lolz_bot::context::AppContext;
 use lolz_bot::domain::event::EventPayload;
-use lolz_bot::domain::settings::{KEY_QUIET_HOURS, KEY_TRACK_PAGES};
+use lolz_bot::domain::settings::{KEY_PM_ALERTS, KEY_QUIET_HOURS, KEY_TRACK_PAGES};
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::jobs::bumper::{bump_once, manual_bump, ManualBumpOutcome};
 use lolz_bot::jobs::notifier::notify_once;
+use lolz_bot::jobs::pm::poll_pm_once;
 use lolz_bot::jobs::poller::poll_once;
 use lolz_bot::jobs::tracker::track_once;
 use lolz_bot::lolz::LolzClient;
@@ -715,4 +716,242 @@ async fn tracker_rate_limit_stops_forum_cycle() {
         .expect("state")
         .expect("error state");
     assert!(error.contains("rate limited"), "unexpected error: {error}");
+}
+
+fn conversation_json(conversation_id: i64, update_at: i64, unread: i64) -> String {
+    format!(
+        r#"{{"conversation_id":{conversation_id},"conversation_title":"Deal","creator_user_id":9,"creator_username":"buyer","conversation_create_date":100,"conversation_update_date":{update_at},"conversation_last_read_date":0,"conversation_online_count":1,"is_starred":0,"is_group":0,"is_unread":{unread},"conversation_message_count":3,"conversation_is_new":false,"conversation_is_open":true,"conversation_is_deleted":false,"recipient":{{"user_id":9,"username":"buyer"}},"recipients":[],"links":{{"permalink":"https://lolz.team/conversations/{conversation_id}/","detail":"","messages":"","avatar":""}}}}"#
+    )
+}
+
+fn pm_message_json(
+    message_id: i64,
+    unread: i64,
+    system: bool,
+    username: &str,
+    text: &str,
+) -> String {
+    format!(
+        r#"{{"message_id":{message_id},"conversation_id":123,"creator_user_id":9,"creator_username":"{username}","message_create_date":{message_id}00,"message_is_unread":{unread},"message_is_system":{system},"message_edit_date":0,"message_body":"","message_body_plain_text":"{text}"}}"#
+    )
+}
+
+#[tokio::test]
+async fn pm_poller_baselines_then_notifies_only_new_unread_messages() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+
+    let mut first = Server::new_async().await;
+    let _list = first
+        .mock("GET", "/conversations")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"conversations":[{}]}}"#,
+            conversation_json(123, 1000, 1)
+        ))
+        .create_async()
+        .await;
+    let _messages = first
+        .mock("GET", "/conversations/123/messages")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"messages":[{},{}]}}"#,
+            pm_message_json(50, 1, false, "buyer", "old unread"),
+            pm_message_json(51, 0, false, "me", "answer")
+        ))
+        .create_async()
+        .await;
+    let ctx = context(&db, &first.url(), "http://127.0.0.1:9");
+    let report = poll_pm_once(&ctx).await.expect("baseline");
+    assert_eq!(report.retry_after_sec, None);
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 0);
+    let row = db
+        .get_pm_conversation(123)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(row.last_message_id, 51);
+    assert_eq!(row.last_update_date, 1000);
+    assert_eq!(
+        db.get_state(lolz_bot::storage::state::STATE_PM_BASELINED)
+            .await
+            .expect("state")
+            .as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        db.get_state_i64(lolz_bot::storage::state::STATE_LAST_PM_AT)
+            .await
+            .expect("pm at"),
+        Some(now)
+    );
+
+    let mut second = Server::new_async().await;
+    let _list2 = second
+        .mock("GET", "/conversations")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"conversations":[{}]}}"#,
+            conversation_json(123, 2000, 1)
+        ))
+        .create_async()
+        .await;
+    let _messages2 = second
+        .mock("GET", "/conversations/123/messages")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"messages":[{},{},{},{}]}}"#,
+            pm_message_json(54, 1, true, "system", "user joined"),
+            pm_message_json(53, 1, false, "buyer", "Новое\\n[IMG]"),
+            pm_message_json(52, 0, false, "me", "own"),
+            pm_message_json(51, 0, false, "me", "answer")
+        ))
+        .create_async()
+        .await;
+    let ctx2 = context(&db, &second.url(), "http://127.0.0.1:9");
+    poll_pm_once(&ctx2).await.expect("new message");
+    let due = db.due_outbox(now + 1, 10).await.expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].dedup_key, "pm:123:53");
+    let payload: EventPayload = serde_json::from_str(&due[0].payload).expect("payload");
+    match payload {
+        EventPayload::NewPrivateMessages {
+            conversation_id,
+            title,
+            view_url,
+            is_group,
+            messages,
+        } => {
+            assert_eq!(conversation_id, 123);
+            assert_eq!(title, "Deal");
+            assert_eq!(view_url, "https://lolz.team/conversations/123/");
+            assert!(!is_group);
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].message_id, 53);
+            assert_eq!(messages[0].username, "buyer");
+            assert_eq!(messages[0].text, "Новое");
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+    let row = db
+        .get_pm_conversation(123)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(row.last_message_id, 54);
+    assert_eq!(row.last_update_date, 2000);
+
+    let mut third = Server::new_async().await;
+    let _list3 = third
+        .mock("GET", "/conversations")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"conversations":[{}]}}"#,
+            conversation_json(123, 2000, 1)
+        ))
+        .create_async()
+        .await;
+    let no_messages = third
+        .mock("GET", "/conversations/123/messages")
+        .expect(0)
+        .create_async()
+        .await;
+    let ctx3 = context(&db, &third.url(), "http://127.0.0.1:9");
+    poll_pm_once(&ctx3).await.expect("unchanged");
+    no_messages.assert_async().await;
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+}
+
+#[tokio::test]
+async fn pm_poller_notifies_new_conversation_after_baseline() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    let mut first = Server::new_async().await;
+    let _empty = first
+        .mock("GET", "/conversations")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(r#"{"conversations":[]}"#)
+        .create_async()
+        .await;
+    let ctx = context(&db, &first.url(), "http://127.0.0.1:9");
+    poll_pm_once(&ctx).await.expect("empty baseline");
+
+    let mut second = Server::new_async().await;
+    let _list = second
+        .mock("GET", "/conversations")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"conversations":[{}]}}"#,
+            conversation_json(123, 3000, 1)
+        ))
+        .create_async()
+        .await;
+    let _messages = second
+        .mock("GET", "/conversations/123/messages")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"messages":[{},{}]}}"#,
+            pm_message_json(61, 0, false, "me", "first"),
+            pm_message_json(60, 1, false, "buyer", "hello")
+        ))
+        .create_async()
+        .await;
+    let ctx2 = context(&db, &second.url(), "http://127.0.0.1:9");
+    poll_pm_once(&ctx2).await.expect("new conversation");
+    let due = db.due_outbox(now + 1, 10).await.expect("due");
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].dedup_key, "pm:123:60");
+}
+
+#[tokio::test]
+async fn pm_poller_handles_disabled_mode_and_rate_limit() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.set_setting_validated(KEY_PM_ALERTS, "off", now)
+        .await
+        .expect("disable pm");
+    let mut disabled = Server::new_async().await;
+    let no_calls = disabled
+        .mock("GET", "/conversations")
+        .expect(0)
+        .create_async()
+        .await;
+    let ctx = context(&db, &disabled.url(), "http://127.0.0.1:9");
+    poll_pm_once(&ctx).await.expect("disabled");
+    no_calls.assert_async().await;
+
+    db.set_setting_validated(KEY_PM_ALERTS, "on", now)
+        .await
+        .expect("enable pm");
+    let mut limited = Server::new_async().await;
+    let _rate = limited
+        .mock("GET", "/conversations")
+        .match_query(mockito::Matcher::Any)
+        .with_status(429)
+        .with_header("retry-after", "12")
+        .with_body(r#"{"errors":["slow down"]}"#)
+        .create_async()
+        .await;
+    let ctx2 = context(&db, &limited.url(), "http://127.0.0.1:9");
+    let report = poll_pm_once(&ctx2).await.expect("rate limited");
+    assert_eq!(report.retry_after_sec, Some(12));
+    let error = db
+        .get_state(lolz_bot::storage::state::STATE_LAST_PM_ERROR)
+        .await
+        .expect("state")
+        .expect("error");
+    assert!(error.contains("rate limited"), "unexpected error: {error}");
+    assert!(db
+        .get_state(lolz_bot::storage::state::STATE_PM_BASELINED)
+        .await
+        .expect("baseline")
+        .is_none());
 }

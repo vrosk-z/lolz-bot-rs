@@ -11,6 +11,7 @@ use crate::config::{Config, ConfigError};
 use crate::context::AppContext;
 use crate::jobs::bumper::run_bumper;
 use crate::jobs::notifier::run_notifier;
+use crate::jobs::pm::run_pm;
 use crate::jobs::poller::run_poller;
 use crate::jobs::tracker::run_tracker;
 use crate::lolz::{LolzClient, LolzError};
@@ -52,31 +53,47 @@ async fn supervise<F>(
 where
     F: Future<Output = Result<(), TelegramError>>,
 {
+    enum Wake {
+        Bot(Result<(), TelegramError>),
+        Job(Result<&'static str, JoinError>),
+    }
+
     tokio::pin!(bot);
+    let wake = tokio::select! {
+        result = &mut bot => Wake::Bot(result),
+        Some(joined) = jobs.join_next() => Wake::Job(joined),
+    };
     let mut shutdown_error = None;
-    let result = tokio::select! {
-        result = &mut bot => {
-            cancel.cancel();
-            while let Some(joined) = jobs.join_next().await {
+    let bot_result = match wake {
+        Wake::Bot(result) => result,
+        Wake::Job(joined) => {
+            if cancel.is_cancelled() {
                 if let Err(error) = joined {
-                    tracing::error!(%error, "background job failed during shutdown");
-                    shutdown_error.get_or_insert(AppError::Job(error.to_string()));
+                    shutdown_error = Some(AppError::Job(error.to_string()));
                 }
+                (&mut bot).await
+            } else {
+                cancel.cancel();
+                jobs.abort_all();
+                while jobs.join_next().await.is_some() {}
+                let error = job_failure(joined);
+                tracing::error!(%error, "background job stopped unexpectedly");
+                return Err(error);
             }
-            match (result, shutdown_error) {
-                (Ok(()), Some(error)) => Err(error),
-                (Ok(()), None) => Ok(()),
-                (Err(error), _) => Err(AppError::from(error)),
-            }
-        }
-        Some(joined) = jobs.join_next() => {
-            cancel.cancel();
-            jobs.abort_all();
-            while jobs.join_next().await.is_some() {}
-            Err(job_failure(joined))
         }
     };
-    result
+    cancel.cancel();
+    while let Some(joined) = jobs.join_next().await {
+        if let Err(error) = joined {
+            tracing::error!(%error, "background job failed during shutdown");
+            shutdown_error.get_or_insert(AppError::Job(error.to_string()));
+        }
+    }
+    match (bot_result, shutdown_error) {
+        (Ok(()), Some(error)) => Err(error),
+        (Ok(()), None) => Ok(()),
+        (Err(error), _) => Err(AppError::from(error)),
+    }
 }
 
 async fn build_context(config: &Config) -> Result<Arc<AppContext>, AppError> {
@@ -175,6 +192,14 @@ pub async fn run(config: Config) -> Result<(), AppError> {
             "notifier"
         });
     }
+    {
+        let ctx = Arc::clone(&ctx);
+        let token = cancel.child_token();
+        jobs.spawn(async move {
+            run_pm(ctx, token).await;
+            "pm"
+        });
+    }
 
     let result = supervise(
         run_bot(Arc::clone(&ctx), cancel.child_token()),
@@ -201,6 +226,29 @@ mod tests {
         let result = supervise(bot, &cancel, jobs).await;
         assert!(matches!(result, Err(AppError::Job(_))));
         assert!(cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn supervise_accepts_job_exits_after_cancellation() {
+        let cancel = CancellationToken::new();
+        let mut jobs = JoinSet::new();
+        let job_cancel = cancel.clone();
+        jobs.spawn(async move {
+            job_cancel.cancelled().await;
+            "pm"
+        });
+        let bot_cancel = cancel.clone();
+        cancel.cancel();
+        let result = supervise(
+            async move {
+                bot_cancel.cancelled().await;
+                Ok(())
+            },
+            &cancel,
+            jobs,
+        )
+        .await;
+        assert!(result.is_ok());
     }
 
     #[tokio::test]

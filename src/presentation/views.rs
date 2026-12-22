@@ -7,9 +7,11 @@ use crate::domain::event::EventPayload;
 use crate::domain::settings::QuietHours;
 use crate::domain::subscription::WatchEvents;
 use crate::domain::text::{
-    format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape, truncate_chars,
+    clean_multiline, format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape,
+    truncate_chars,
 };
 use crate::domain::thread::ThreadInfo;
+use crate::lolz::models::{ConversationDto, ConversationMessageDto};
 use crate::storage::analytics::{RecentBump, TopBumper};
 use crate::storage::bump_threads::BumpThread;
 use crate::storage::forums::TrackedForum;
@@ -22,6 +24,10 @@ use super::time::{fmt_datetime_msk, fmt_hm_msk, fmt_short_msk};
 
 const QUOTE_EXPAND_CHARS: usize = 450;
 const QUOTE_EXPAND_LINES: usize = 8;
+const DIGEST_TEXT_CHARS: usize = 300;
+const CONVERSATION_SHOW_MESSAGES: usize = 8;
+const CONVERSATION_MESSAGE_CHARS: usize = 350;
+const CONVERSATION_TITLE_CHARS: usize = 80;
 
 /// Rendered message with an optional inline keyboard.
 #[derive(Clone, Debug)]
@@ -143,6 +149,12 @@ pub struct StatusData {
     pub last_track_error: Option<String>,
     /// Last bumper error.
     pub last_bump_error: Option<String>,
+    /// Last PM poll timestamp.
+    pub last_pm_at: Option<i64>,
+    /// Last PM poll error.
+    pub last_pm_error: Option<String>,
+    /// Whether private message alerts are enabled.
+    pub pm_alerts: bool,
 }
 
 /// Subscription display row.
@@ -351,11 +363,12 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
                 lines.push(format!("Сообщений: <b>{}</b>", posts.len()));
                 lines.push(String::new());
                 for post in posts.iter().rev().take(5) {
+                    let text = truncate_chars(&post.text, DIGEST_TEXT_CHARS);
                     lines.push(format!(
                         "• <b>{}</b> (<code>{}</code>)\n{}",
                         html_escape(&post.username),
                         fmt_short_msk(Some(post.post_date)),
-                        render_blockquote(&post.text)
+                        render_blockquote(&text)
                     ));
                 }
             }
@@ -389,6 +402,58 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             RenderedView::with_keyboard(
                 lines.join("\n"),
                 keyboard(vec![vec![url_button("Открыть тему", view_url.clone())]]),
+            )
+        }
+        EventPayload::NewPrivateMessages {
+            conversation_id,
+            title,
+            view_url,
+            is_group,
+            messages,
+        } => {
+            let kind = if *is_group {
+                "Беседа"
+            } else {
+                "Диалог"
+            };
+            let mut lines = vec![
+                format!("✉️ <b>Новое сообщение · {kind} {conversation_id}</b>"),
+                title_link(title, view_url),
+            ];
+            if messages.len() == 1 {
+                if let Some(message) = messages.first() {
+                    lines.push(format!(
+                        "Автор: <b>{}</b> · <code>{}</code>",
+                        html_escape(&message.username),
+                        fmt_short_msk(Some(message.created_at))
+                    ));
+                    if !message.text.trim().is_empty() {
+                        lines.push(String::new());
+                        lines.push(render_blockquote(&message.text));
+                    }
+                }
+            } else {
+                lines.push(format!("Сообщений: <b>{}</b>", messages.len()));
+                lines.push(String::new());
+                for message in messages.iter().rev().take(5) {
+                    let text = truncate_chars(&message.text, DIGEST_TEXT_CHARS);
+                    lines.push(format!(
+                        "• <b>{}</b> (<code>{}</code>)\n{}",
+                        html_escape(&message.username),
+                        fmt_short_msk(Some(message.created_at)),
+                        render_blockquote(&text)
+                    ));
+                }
+            }
+            RenderedView::with_keyboard(
+                lines.join("\n"),
+                keyboard(vec![
+                    vec![url_button("Открыть диалог", view_url.clone())],
+                    vec![callback_button(
+                        "✉️ Диалоги",
+                        Callback::Conversations.encode(),
+                    )],
+                ]),
             )
         }
     }
@@ -469,6 +534,7 @@ pub fn render_menu(data: &MenuData, now: i64) -> RenderedView {
         callback_button("Автобамп", Callback::BumpList.encode()),
     ]);
     rows.push(vec![
+        callback_button("✉️ Диалоги", Callback::Conversations.encode()),
         callback_button("Настройки", Callback::Settings.encode()),
         callback_button("Статус", Callback::Status.encode()),
     ]);
@@ -767,6 +833,8 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
          <code>track_interval_sec</code> = <b>{}</b> (опрос разделов, сек)\n\
          <code>track_pages</code> = <b>{}</b> (страниц на раздел)\n\
          <code>bump_poll_interval_sec</code> = <b>{}</b> (перепроверка КД, сек)\n\
+         <code>pm_poll_interval_sec</code> = <b>{}</b> (опрос диалогов, сек)\n\
+         <code>pm_alerts</code> = <b>{}</b> (уведомления о личных сообщениях)\n\
          <code>quiet_hours</code> = <b>{}</b> (тихие часы, МСК)\n\
          <code>paused</code> = <b>{}</b>\n\n\
          Изменить: <code>/settings set &lt;ключ&gt; &lt;значение&gt;</code>\n\
@@ -775,6 +843,8 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
         settings.track_interval_sec,
         settings.track_pages,
         settings.bump_poll_interval_sec,
+        settings.pm_poll_interval_sec,
+        if settings.pm_alerts { "on" } else { "off" },
         quiet,
         if settings.paused { "1" } else { "0" },
     );
@@ -844,11 +914,13 @@ pub fn render_status(data: &StatusData) -> RenderedView {
          Разделы: <b>{}</b> · подписки: <b>{}</b> · автобамп: <b>{}</b>\n\
          В очереди: <b>{}</b> · TG offset: <code>{}</code>\n\n\
          Трекер: <code>{}</code>\n\
-         Опрос подписок: <code>{}</code>\n\n\
+         Опрос подписок: <code>{}</code>\n\
+         Диалоги: <b>{}</b> · последний опрос: <code>{}</code>\n\n\
          Ошибки:\n\
          • трекер: <code>{}</code>\n\
          • подписки: <code>{}</code>\n\
-         • бампер: <code>{}</code>",
+         • бампер: <code>{}</code>\n\
+         • диалоги: <code>{}</code>",
         if data.settings.paused {
             "да"
         } else {
@@ -861,9 +933,12 @@ pub fn render_status(data: &StatusData) -> RenderedView {
         data.tg_offset,
         fmt_datetime_msk(data.last_track_at),
         fmt_datetime_msk(data.last_poll_at),
+        if data.pm_alerts { "вкл" } else { "выкл" },
+        fmt_datetime_msk(data.last_pm_at),
         error(&data.last_track_error),
         error(&data.last_poll_error),
         error(&data.last_bump_error),
+        error(&data.last_pm_error),
     );
     let rows = vec![vec![
         callback_button("🔄 Обновить", Callback::Status.encode()),
@@ -1002,6 +1077,129 @@ pub fn render_bump_confirm(info: &ThreadInfo) -> RenderedView {
     RenderedView::with_keyboard(text, keyboard(rows))
 }
 
+/// Rendered list of forum conversations.
+#[must_use]
+pub fn render_conversations(conversations: &[ConversationDto]) -> RenderedView {
+    let mut lines = vec!["<b>✉️ Диалоги</b>".to_owned()];
+    if conversations.is_empty() {
+        lines.push("Диалогов нет.".to_owned());
+    }
+    let mut rows: Vec<Vec<frankenstein::types::InlineKeyboardButton>> = Vec::new();
+    for conversation in conversations {
+        let title = truncate_chars(&conversation.display_title(), CONVERSATION_TITLE_CHARS);
+        let unread = if conversation.is_unread_now() {
+            " · <b>непрочитано</b>"
+        } else {
+            ""
+        };
+        let kind = if conversation.is_group_chat() {
+            " · беседа"
+        } else {
+            ""
+        };
+        lines.push(String::new());
+        lines.push(format!(
+            "• <b>{}</b> (<code>{}</code>){kind}{unread}\nСообщений: <b>{}</b> · обновлён: <code>{}</code>",
+            html_escape(&title),
+            conversation.conversation_id,
+            conversation.conversation_message_count,
+            fmt_short_msk(Some(conversation.conversation_update_date)),
+        ));
+        rows.push(vec![callback_button(
+            format!("Открыть {}", conversation.conversation_id),
+            Callback::OpenConversation(conversation.conversation_id).encode(),
+        )]);
+    }
+    rows.push(vec![
+        callback_button("🔄 Обновить", Callback::Conversations.encode()),
+        callback_button("🏠 Меню", Callback::Menu.encode()),
+    ]);
+    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+}
+
+fn message_author(username: &str, user_id: i64) -> String {
+    let trimmed = username.trim();
+    if trimmed.is_empty() {
+        format!("uid:{user_id}")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+/// Rendered conversation with its latest messages in ascending order.
+#[must_use]
+pub fn render_conversation(
+    conversation: &ConversationDto,
+    messages: &[ConversationMessageDto],
+) -> RenderedView {
+    let title = truncate_chars(&conversation.display_title(), CONVERSATION_TITLE_CHARS);
+    let kind = if conversation.is_group_chat() {
+        "Беседа"
+    } else {
+        "Диалог"
+    };
+    let read_state = if conversation.is_unread_now() {
+        "непрочитан"
+    } else {
+        "прочитан"
+    };
+    let mut lines = vec![
+        format!("<b>✉️ {kind} · {}</b>", html_escape(&title)),
+        format!(
+            "ID: <code>{}</code> · сообщений: <b>{}</b> · {read_state}",
+            conversation.conversation_id, conversation.conversation_message_count
+        ),
+    ];
+    if messages.is_empty() {
+        lines.push(String::new());
+        lines.push("Сообщений пока нет.".to_owned());
+    }
+    let start = messages.len().saturating_sub(CONVERSATION_SHOW_MESSAGES);
+    for message in messages.iter().skip(start) {
+        let author = message_author(&message.creator_username, message.creator_user_id);
+        let system = if message.message_is_system {
+            " · системное"
+        } else {
+            ""
+        };
+        lines.push(String::new());
+        lines.push(format!(
+            "<b>{}</b> · <code>{}</code>{system}",
+            html_escape(&author),
+            fmt_short_msk(Some(message.message_create_date))
+        ));
+        let text = clean_multiline(message.plain_text(), CONVERSATION_MESSAGE_CHARS);
+        if text.trim().is_empty() {
+            lines.push("<i>без текста</i>".to_owned());
+        } else {
+            lines.push(render_blockquote(&text));
+        }
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "Ответить: <code>/pm reply {} &lt;текст&gt;</code>",
+        conversation.conversation_id
+    ));
+    let rows = vec![
+        vec![
+            callback_button(
+                "🔄 Обновить",
+                Callback::OpenConversation(conversation.conversation_id).encode(),
+            ),
+            callback_button(
+                "✅ Прочитан",
+                Callback::MarkConversationRead(conversation.conversation_id).encode(),
+            ),
+        ],
+        vec![url_button("Открыть на форуме", conversation.public_url())],
+        vec![
+            callback_button("✉️ Диалоги", Callback::Conversations.encode()),
+            callback_button("🏠 Меню", Callback::Menu.encode()),
+        ],
+    ];
+    RenderedView::with_keyboard(lines.join("\n"), keyboard(rows))
+}
+
 /// Command help text.
 #[must_use]
 pub fn render_help() -> String {
@@ -1021,6 +1219,13 @@ pub fn render_help() -> String {
         "<code>/watch &lt;ссылка|id&gt; [all|replies|bumps]</code> подписаться",
         "<code>/unwatch &lt;ссылка|id&gt;</code> отписаться",
         "<code>/subs</code> список подписок",
+        "",
+        "<b>Личные сообщения:</b>",
+        "<code>/pm</code> список диалогов",
+        "<code>/pm show &lt;id&gt;</code> последние сообщения",
+        "<code>/pm reply &lt;id&gt; &lt;текст&gt;</code> ответить в диалог",
+        "<code>/pm read &lt;id&gt;</code> отметить прочитанным",
+        "<code>/pm start &lt;id|@username&gt; &lt;текст&gt;</code> начать диалог",
         "",
         "<b>Автобамп своих тем:</b>",
         "<code>/bump</code> список тем и время следующего бампа",

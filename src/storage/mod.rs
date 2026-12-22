@@ -12,6 +12,7 @@ pub mod analytics;
 pub mod bump_threads;
 pub mod forums;
 pub mod outbox;
+pub mod pm;
 pub mod settings;
 pub mod state;
 pub mod subscriptions;

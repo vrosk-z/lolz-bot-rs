@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 pub mod bumper;
 pub mod notifier;
+pub mod pm;
 pub mod poller;
 pub mod tracker;
 

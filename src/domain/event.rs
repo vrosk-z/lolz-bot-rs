@@ -17,6 +17,21 @@ pub struct ReplyPreview {
     pub text: String,
 }
 
+/// Private message preview embedded in a forum conversation notification.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateMessagePreview {
+    /// Message identifier.
+    pub message_id: i64,
+    /// Author user identifier.
+    pub user_id: i64,
+    /// Author username.
+    pub username: String,
+    /// Creation timestamp.
+    pub created_at: i64,
+    /// Cleaned plain-text body.
+    pub text: String,
+}
+
 /// Notification payload types rendered by the presentation layer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -122,6 +137,19 @@ pub enum EventPayload {
         /// Cleaned first-post plain text (may be empty).
         text: String,
     },
+    /// One or more new private messages in a forum conversation.
+    NewPrivateMessages {
+        /// Conversation identifier.
+        conversation_id: i64,
+        /// Conversation title.
+        title: String,
+        /// Public conversation URL.
+        view_url: String,
+        /// Whether the conversation is a group chat.
+        is_group: bool,
+        /// New messages sorted by id ascending.
+        messages: Vec<PrivateMessagePreview>,
+    },
 }
 
 impl EventPayload {
@@ -134,6 +162,7 @@ impl EventPayload {
             Self::ThreadBumped { .. } => "thread_bumped",
             Self::NewReplies { .. } => "new_replies",
             Self::NewThread { .. } => "new_thread",
+            Self::NewPrivateMessages { .. } => "new_private_messages",
         }
     }
 
@@ -157,6 +186,18 @@ impl EventPayload {
                 format!("replies:{thread_id}:{max_post_id}")
             }
             Self::NewThread { thread_id, .. } => format!("new_thread:{thread_id}"),
+            Self::NewPrivateMessages {
+                conversation_id,
+                messages,
+                ..
+            } => {
+                let max_message_id = messages
+                    .iter()
+                    .map(|message| message.message_id)
+                    .max()
+                    .unwrap_or(0);
+                format!("pm:{conversation_id}:{max_message_id}")
+            }
         }
     }
 }

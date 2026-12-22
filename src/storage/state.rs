@@ -14,6 +14,12 @@ pub const STATE_LAST_POLL_AT: &str = "last_poll_at";
 pub const STATE_LAST_POLL_ERROR: &str = "last_poll_error";
 /// Last bumper error.
 pub const STATE_LAST_BUMP_ERROR: &str = "last_bump_error";
+/// Last successful PM poll timestamp.
+pub const STATE_LAST_PM_AT: &str = "last_pm_at";
+/// Last PM poll error.
+pub const STATE_LAST_PM_ERROR: &str = "last_pm_error";
+/// Set once the PM poller has stored cursors for existing conversations.
+pub const STATE_PM_BASELINED: &str = "pm_baselined";
 
 impl Database {
     /// Read a raw job state value.
@@ -48,6 +54,25 @@ impl Database {
         .bind(value)
         .bind(now)
         .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Write a raw job state value inside a transaction.
+    pub async fn set_state_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        name: &str,
+        value: &str,
+        now: i64,
+    ) -> StorageResult<()> {
+        sqlx::query(
+            "INSERT INTO job_state (name, value, updated_at) VALUES (?, ?, ?) \
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(name)
+        .bind(value)
+        .bind(now)
+        .execute(&mut **tx)
         .await?;
         Ok(())
     }

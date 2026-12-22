@@ -1,7 +1,10 @@
 use lolz_bot::domain::event::{EventPayload, ReplyPreview};
-use lolz_bot::domain::settings::{AlertMode, KEY_QUIET_HOURS, KEY_TRACK_PAGES};
+use lolz_bot::domain::settings::{
+    AlertMode, KEY_PM_ALERTS, KEY_PM_POLL_INTERVAL, KEY_QUIET_HOURS, KEY_TRACK_PAGES,
+};
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::thread::ThreadInfo;
+use lolz_bot::storage::pm::PmConversationUpdate;
 use lolz_bot::storage::state::{STATE_LAST_POLL_AT, STATE_TG_OFFSET};
 use lolz_bot::storage::threads::BumpEventInput;
 use lolz_bot::storage::{now_epoch, Database};
@@ -47,6 +50,8 @@ async fn runtime_settings_use_defaults_and_validated_updates() {
     assert_eq!(defaults.bump_poll_interval_sec, 60);
     assert_eq!(defaults.quiet_hours, None);
     assert!(!defaults.paused);
+    assert_eq!(defaults.pm_poll_interval_sec, 60);
+    assert!(defaults.pm_alerts);
 
     let now = now_epoch();
     let normalized = db
@@ -60,9 +65,17 @@ async fn runtime_settings_use_defaults_and_validated_updates() {
         .is_err());
     assert!(db.set_setting_validated("nope", "1", now).await.is_err());
     db.set_paused(true, now).await.expect("pause");
+    db.set_setting_validated(KEY_PM_POLL_INTERVAL, "120", now)
+        .await
+        .expect("pm interval");
+    db.set_setting_validated(KEY_PM_ALERTS, "off", now)
+        .await
+        .expect("pm alerts");
 
     let updated = db.runtime_settings().await.expect("updated");
     assert!(updated.paused);
+    assert_eq!(updated.pm_poll_interval_sec, 120);
+    assert!(!updated.pm_alerts);
     assert_eq!(
         updated.quiet_hours.expect("quiet hours").format(),
         "23:00-09:00"
@@ -313,5 +326,51 @@ async fn job_state_round_trip() {
         .get_state(STATE_LAST_POLL_AT)
         .await
         .expect("get")
+        .is_none());
+}
+
+#[tokio::test]
+async fn pm_conversation_cursor_keeps_highest_message_id() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    let first = PmConversationUpdate {
+        conversation_id: 123,
+        title: "Deal".to_owned(),
+        is_group: false,
+        last_message_id: 50,
+        last_update_date: 1000,
+    };
+    let mut tx = db.begin_immediate().await.expect("tx");
+    Database::upsert_pm_conversation_tx(&mut tx, &first, now)
+        .await
+        .expect("upsert");
+    tx.commit().await.expect("commit");
+
+    let second = PmConversationUpdate {
+        conversation_id: 123,
+        title: "Deal renamed".to_owned(),
+        is_group: true,
+        last_message_id: 30,
+        last_update_date: 1200,
+    };
+    let mut tx = db.begin_immediate().await.expect("tx");
+    Database::upsert_pm_conversation_tx(&mut tx, &second, now)
+        .await
+        .expect("upsert");
+    tx.commit().await.expect("commit");
+
+    let row = db
+        .get_pm_conversation(123)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(row.title, "Deal renamed");
+    assert_eq!(row.is_group, 1);
+    assert_eq!(row.last_message_id, 50);
+    assert_eq!(row.last_update_date, 1200);
+    assert!(db
+        .get_pm_conversation(999)
+        .await
+        .expect("missing")
         .is_none());
 }

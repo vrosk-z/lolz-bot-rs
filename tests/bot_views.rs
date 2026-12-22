@@ -1,11 +1,17 @@
-use lolz_bot::bot::commands::{parse_command, BumpAction, Command, ForumAction, SettingsAction};
-use lolz_bot::domain::event::{EventPayload, ReplyPreview};
+use lolz_bot::bot::commands::{
+    parse_command, BumpAction, Command, ForumAction, PmAction, SettingsAction,
+};
+use lolz_bot::domain::event::{EventPayload, PrivateMessagePreview, ReplyPreview};
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::thread::ThreadInfo;
+use lolz_bot::lolz::models::{
+    ConversationDto, ConversationLinksDto, ConversationMessageDto, ParticipantDto,
+};
 use lolz_bot::presentation::views::{
-    render_bump_list, render_event, render_forums, render_help, render_menu, render_positions,
-    render_recent_bumps, render_status, render_subscriptions, render_thread_card, render_top,
-    BumpThreadView, MenuData, StatusData, SubscriptionView, ThreadCard,
+    render_bump_list, render_conversation, render_conversations, render_event, render_forums,
+    render_help, render_menu, render_positions, render_recent_bumps, render_status,
+    render_subscriptions, render_thread_card, render_top, BumpThreadView, MenuData, StatusData,
+    SubscriptionView, ThreadCard,
 };
 use lolz_bot::storage::analytics::{RecentBump, TopBumper};
 use lolz_bot::storage::bump_threads::BumpThread;
@@ -360,9 +366,14 @@ fn renders_lists_and_status() {
         last_poll_error: Some("boom".to_owned()),
         last_track_error: None,
         last_bump_error: None,
+        last_pm_at: None,
+        last_pm_error: Some("pm boom".to_owned()),
+        pm_alerts: true,
     });
     assert!(status.text.contains("boom"));
+    assert!(status.text.contains("pm boom"));
     assert!(render_help().contains("/watch"));
+    assert!(render_help().contains("/pm reply"));
 }
 
 #[test]
@@ -399,4 +410,176 @@ fn renders_thread_card_with_actions() {
     assert!(view.text.contains("Подписка: ответы и бампы"));
     let keyboard = view.keyboard.expect("keyboard");
     assert!(keyboard.inline_keyboard.len() >= 3);
+}
+
+#[test]
+fn parses_pm_commands() {
+    assert_eq!(parse_command("/pm"), Some(Command::Pm(PmAction::List)));
+    assert_eq!(
+        parse_command("/pm show 42"),
+        Some(Command::Pm(PmAction::Show("42".to_owned())))
+    );
+    assert_eq!(
+        parse_command("/pm read 42"),
+        Some(Command::Pm(PmAction::Read("42".to_owned())))
+    );
+    assert_eq!(
+        parse_command("/pm reply 42 привет  мир\nвторая строка"),
+        Some(Command::Pm(PmAction::Reply {
+            conversation_id: "42".to_owned(),
+            text: "привет  мир\nвторая строка".to_owned(),
+        }))
+    );
+    assert_eq!(
+        parse_command("/pm start @buyer Нужен бот"),
+        Some(Command::Pm(PmAction::Start {
+            recipient: "@buyer".to_owned(),
+            text: "Нужен бот".to_owned(),
+        }))
+    );
+    assert!(matches!(
+        parse_command("/pm reply 42"),
+        Some(Command::Invalid(_))
+    ));
+    assert!(matches!(
+        parse_command("/pm start @buyer"),
+        Some(Command::Invalid(_))
+    ));
+    assert!(matches!(
+        parse_command("/pm unknown"),
+        Some(Command::Invalid(_))
+    ));
+}
+
+fn sample_conversation() -> ConversationDto {
+    ConversationDto {
+        conversation_id: 123,
+        conversation_title: "Сделка <b>".to_owned(),
+        is_group: 0,
+        is_unread: 1,
+        conversation_message_count: 7,
+        conversation_update_date: 1_700_000_000,
+        recipient: Some(ParticipantDto {
+            user_id: 9,
+            username: "buyer".to_owned(),
+        }),
+        links: ConversationLinksDto {
+            permalink: "https://lolz.team/conversations/123/".to_owned(),
+            ..ConversationLinksDto::default()
+        },
+        ..ConversationDto::default()
+    }
+}
+
+fn sample_message(id: i64, text: &str) -> ConversationMessageDto {
+    ConversationMessageDto {
+        message_id: id,
+        conversation_id: 123,
+        creator_user_id: 9,
+        creator_username: "buyer".to_owned(),
+        message_create_date: 1_700_000_000,
+        message_is_unread: 1,
+        message_body_plain_text: text.to_owned(),
+        ..ConversationMessageDto::default()
+    }
+}
+
+#[test]
+fn renders_conversation_list_and_messages() {
+    let list = render_conversations(&[sample_conversation()]);
+    assert!(list.text.contains("Сделка &lt;b&gt;"));
+    assert!(list.text.contains("непрочитано"));
+    assert!(list.text.contains("123"));
+    let empty = render_conversations(&[]);
+    assert!(empty.text.contains("Диалогов нет"));
+
+    let messages: Vec<ConversationMessageDto> = (1..=12)
+        .map(|id| sample_message(id, &format!("сообщение {id}\n{}", "x".repeat(500))))
+        .collect();
+    let view = render_conversation(&sample_conversation(), &messages);
+    assert!(view.text.contains("Сделка &lt;b&gt;"));
+    assert!(view.text.contains("сообщение 12"));
+    assert!(view.text.contains("/pm reply 123"));
+    assert!(
+        view.text.chars().count() <= 4096,
+        "conversation view too long: {}",
+        view.text.chars().count()
+    );
+}
+
+#[test]
+fn renders_private_message_events() {
+    let single = EventPayload::NewPrivateMessages {
+        conversation_id: 123,
+        title: "Сделка".to_owned(),
+        view_url: "https://lolz.team/conversations/123/".to_owned(),
+        is_group: false,
+        messages: vec![PrivateMessagePreview {
+            message_id: 10,
+            user_id: 9,
+            username: "buyer".to_owned(),
+            created_at: 1_700_000_000,
+            text: "Привет <script>".to_owned(),
+        }],
+    };
+    let view = render_event(&single);
+    assert!(view.text.contains("Диалог 123"));
+    assert!(view.text.contains("Привет &lt;script&gt;"));
+    let keyboard = view.keyboard.expect("keyboard");
+    assert_eq!(
+        keyboard
+            .inline_keyboard
+            .first()
+            .and_then(|row| row.first())
+            .and_then(|button| button.url.as_deref()),
+        Some("https://lolz.team/conversations/123/")
+    );
+
+    let digest = EventPayload::NewPrivateMessages {
+        conversation_id: 123,
+        title: "Сделка".to_owned(),
+        view_url: "https://lolz.team/conversations/123/".to_owned(),
+        is_group: true,
+        messages: (1..=10)
+            .map(|id| PrivateMessagePreview {
+                message_id: id,
+                user_id: 9,
+                username: "buyer".to_owned(),
+                created_at: 1_700_000_000,
+                text: "y".repeat(1_500),
+            })
+            .collect(),
+    };
+    let digest_view = render_event(&digest);
+    assert!(digest_view.text.contains("Беседа 123"));
+    assert!(digest_view.text.contains("Сообщений: <b>10</b>"));
+    assert!(
+        digest_view.text.chars().count() <= 4096,
+        "pm digest too long: {}",
+        digest_view.text.chars().count()
+    );
+}
+
+#[test]
+fn reply_digest_stays_within_telegram_message_limit() {
+    let payload = EventPayload::NewReplies {
+        thread_id: 5,
+        title: "T".to_owned(),
+        view_url: "https://lolz.team/threads/5/".to_owned(),
+        posts: (1..=10)
+            .map(|index| ReplyPreview {
+                post_id: index,
+                user_id: 1,
+                username: "user".to_owned(),
+                post_date: 1_700_000_000,
+                text: "z".repeat(1_500),
+            })
+            .collect(),
+    };
+    let view = render_event(&payload);
+    assert!(
+        view.text.chars().count() <= 4096,
+        "reply digest too long: {}",
+        view.text.chars().count()
+    );
 }

@@ -38,6 +38,31 @@ pub enum BumpAction {
     Now(String),
 }
 
+/// Private message subcommand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PmAction {
+    /// List conversations.
+    List,
+    /// Show one conversation.
+    Show(String),
+    /// Reply in a conversation.
+    Reply {
+        /// Raw conversation id argument.
+        conversation_id: String,
+        /// Message text.
+        text: String,
+    },
+    /// Mark a conversation as read.
+    Read(String),
+    /// Start a conversation with a user.
+    Start {
+        /// Raw user id or username.
+        recipient: String,
+        /// Opening message text.
+        text: String,
+    },
+}
+
 /// Settings subcommand.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsAction {
@@ -86,6 +111,8 @@ pub enum Command {
     Top(Option<String>),
     /// Show recent bumps.
     Bumps(Option<String>),
+    /// Manage forum private messages.
+    Pm(PmAction),
     /// Show or update settings.
     Settings(SettingsAction),
     /// Command with invalid arguments.
@@ -101,6 +128,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
     let rest = trimmed.strip_prefix('/')?;
     let mut parts = rest.split_whitespace();
     let head = parts.next()?;
+    let tail = rest.strip_prefix(head).unwrap_or("").trim_start();
     let name = head
         .split_once('@')
         .map_or(head, |(command, _)| command)
@@ -188,6 +216,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
             Some(_) => Command::Invalid("/bumps [forum_id]"),
             None => Command::Bumps(None),
         },
+        "pm" => parse_pm_action(tail),
         "settings" => match arg(0) {
             None => Command::Settings(SettingsAction::Show),
             Some(action) if action.eq_ignore_ascii_case("set") => match (arg(1), arg(2)) {
@@ -202,4 +231,38 @@ pub fn parse_command(text: &str) -> Option<Command> {
         other => Command::Unknown(other.to_owned()),
     };
     Some(command)
+}
+
+fn parse_pm_action(tail: &str) -> Command {
+    if tail.is_empty() {
+        return Command::Pm(PmAction::List);
+    }
+    let (action, after) = tail
+        .split_once(char::is_whitespace)
+        .map_or((tail, ""), |(action, rest)| (action, rest.trim_start()));
+    match action.to_ascii_lowercase().as_str() {
+        "show" => match after.split_whitespace().next() {
+            Some(id) => Command::Pm(PmAction::Show(id.to_owned())),
+            None => Command::Invalid("/pm show <id>"),
+        },
+        "read" => match after.split_whitespace().next() {
+            Some(id) => Command::Pm(PmAction::Read(id.to_owned())),
+            None => Command::Invalid("/pm read <id>"),
+        },
+        "reply" => match after.split_once(char::is_whitespace) {
+            Some((id, text)) if !text.trim().is_empty() => Command::Pm(PmAction::Reply {
+                conversation_id: id.to_owned(),
+                text: text.trim().to_owned(),
+            }),
+            _ => Command::Invalid("/pm reply <id> <text>"),
+        },
+        "start" => match after.split_once(char::is_whitespace) {
+            Some((recipient, text)) if !text.trim().is_empty() => Command::Pm(PmAction::Start {
+                recipient: recipient.to_owned(),
+                text: text.trim().to_owned(),
+            }),
+            _ => Command::Invalid("/pm start <id|@username> <text>"),
+        },
+        _ => Command::Invalid("/pm [show <id>|reply <id> <text>|read <id>|start <user> <text>]"),
+    }
 }

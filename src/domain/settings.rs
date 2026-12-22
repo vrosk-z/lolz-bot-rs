@@ -14,6 +14,10 @@ pub const KEY_BUMP_POLL_INTERVAL: &str = "bump_poll_interval_sec";
 pub const KEY_QUIET_HOURS: &str = "quiet_hours";
 /// Setting key for the global notification pause flag (`0`/`1`).
 pub const KEY_PAUSED: &str = "paused";
+/// Setting key for the PM poll interval.
+pub const KEY_PM_POLL_INTERVAL: &str = "pm_poll_interval_sec";
+/// Setting key for private message notifications (`on`/`off`).
+pub const KEY_PM_ALERTS: &str = "pm_alerts";
 
 /// Default subscription polling interval in seconds.
 pub const DEFAULT_SUB_POLL_INTERVAL: i64 = 180;
@@ -23,6 +27,8 @@ pub const DEFAULT_TRACK_INTERVAL: i64 = 300;
 pub const DEFAULT_TRACK_PAGES: i64 = 3;
 /// Default bumper re-check interval in seconds.
 pub const DEFAULT_BUMP_POLL_INTERVAL: i64 = 60;
+/// Default PM polling interval in seconds.
+pub const DEFAULT_PM_POLL_INTERVAL: i64 = 60;
 
 /// Alert modes for competitor bumps in a tracked forum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +209,13 @@ pub fn normalize_setting(key: &str, raw: &str) -> Result<String, SettingsValueEr
             let parsed = QuietHours::parse(raw)?;
             Ok(parsed.map_or_else(|| "off".to_owned(), QuietHours::format))
         }
+        KEY_PM_POLL_INTERVAL => parse_range(raw, 30, 3600, "интервал должен быть 30..3600 секунд")
+            .map(|v| v.to_string()),
+        KEY_PM_ALERTS => match raw.trim().to_ascii_lowercase().as_str() {
+            "on" | "1" | "true" | "вкл" => Ok("on".to_owned()),
+            "off" | "0" | "false" | "выкл" => Ok("off".to_owned()),
+            _ => Err(SettingsValueError("pm_alerts: on или off")),
+        },
         _ => Err(SettingsValueError("неизвестный параметр")),
     }
 }

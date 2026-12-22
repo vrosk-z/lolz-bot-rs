@@ -39,6 +39,12 @@ pub enum Callback {
     BumpNow(i64),
     /// Remove an auto-bump thread.
     RemoveBumpThread(i64),
+    /// Show forum private conversations.
+    Conversations,
+    /// Show messages of a conversation.
+    OpenConversation(i64),
+    /// Mark a conversation as read on the forum.
+    MarkConversationRead(i64),
 }
 
 impl Callback {
@@ -63,6 +69,9 @@ impl Callback {
             Self::BumpConfirm(thread_id) => format!("bnow:{thread_id}"),
             Self::BumpNow(thread_id) => format!("byes:{thread_id}"),
             Self::RemoveBumpThread(thread_id) => format!("bdel:{thread_id}"),
+            Self::Conversations => "pm".to_owned(),
+            Self::OpenConversation(conversation_id) => format!("pmshow:{conversation_id}"),
+            Self::MarkConversationRead(conversation_id) => format!("pmread:{conversation_id}"),
         }
     }
 
@@ -99,6 +108,9 @@ impl Callback {
             "bnow" => Self::BumpConfirm(parse_id(arg)?),
             "byes" => Self::BumpNow(parse_id(arg)?),
             "bdel" => Self::RemoveBumpThread(parse_id(arg)?),
+            "pm" if arg.is_none() => Self::Conversations,
+            "pmshow" => Self::OpenConversation(parse_id(arg)?),
+            "pmread" => Self::MarkConversationRead(parse_id(arg)?),
             _ => return Err(CallbackError),
         };
         Ok(callback)
