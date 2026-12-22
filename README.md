@@ -2,6 +2,37 @@
 
 Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, single process, one SQLite file. Uses Telegram Bot API 10.5 Rich Messages (tables, collapsible quotes, colored buttons) with RU/EN switching.
 
+<table>
+  <tr>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/menu-light.png">
+        <img src="docs/screenshots/menu-dark.png" alt="Main panel and thread card" width="440">
+      </picture>
+    </td>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/events-light.png">
+        <img src="docs/screenshots/events-dark.png" alt="Outbox notifications" width="440">
+      </picture>
+    </td>
+  </tr>
+  <tr>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/analytics-light.png">
+        <img src="docs/screenshots/analytics-dark.png" alt="Analytics and tracked forums" width="440">
+      </picture>
+    </td>
+    <td>
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/settings-light.png">
+        <img src="docs/screenshots/settings-dark.png" alt="Settings and i18n" width="440">
+      </picture>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
 - **Auto-bump**: reads `bump.next_available_time` from `GET /threads/{id}` and calls `POST /threads/{id}/bump` only when `bump.can == true`.
