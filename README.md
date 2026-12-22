@@ -120,6 +120,10 @@ cargo build --release
 
 Pass `--env-file PATH` to override `.env` discovery.
 
+### Release builds
+
+Pushing a `v*` tag runs `.github/workflows/release.yml` on `ubuntu-22.04` and publishes `lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz` with `SHA256SUMS` to GitHub Releases. The runner is pinned to Ubuntu 22.04 so the binary uses glibc 2.35, which keeps it runnable on Debian 12 and newer distributions. Local builds use the same `x86_64-unknown-linux-gnu` target by default.
+
 ### Podman and systemd
 
 `deploy/lolz-bot.service` runs the container built from `Dockerfile` with `--network=host` (no listening ports, works with host-loopback proxies), `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, UID `10001`, and memory/CPU/PID limits:

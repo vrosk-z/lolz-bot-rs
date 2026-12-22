@@ -1,0 +1,49 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  TARGET: x86_64-unknown-linux-gnu
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ env.TARGET }}
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Build
+        run: cargo build --release --locked --bin lolz-bot --target "$TARGET"
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="lolz-bot-${GITHUB_REF_NAME}-${TARGET}"
+          mkdir -p "dist/${name}/deploy" "dist/${name}/docs"
+          install -m 0755 "target/${TARGET}/release/lolz-bot" "dist/${name}/lolz-bot"
+          install -m 0644 .env.example LICENSE README.md "dist/${name}/"
+          install -m 0644 deploy/lolz-bot.service "dist/${name}/deploy/"
+          install -m 0644 docs/API.md "dist/${name}/docs/"
+          tar -C dist -czf "dist/${name}.tar.gz" "${name}"
+          cd dist
+          sha256sum "${name}.tar.gz" > SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+              --title "$GITHUB_REF_NAME" --generate-notes
+          fi
