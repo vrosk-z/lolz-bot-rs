@@ -70,7 +70,7 @@ pub fn clean_multiline(raw: &str, max_chars: usize) -> String {
 #[must_use]
 pub fn format_duration_ru(seconds: Option<i64>) -> String {
     let Some(total) = seconds.filter(|value| *value > 0) else {
-        return "—".to_owned();
+        return "-".to_owned();
     };
     let mins = total / 60;
     let hours = mins / 60;

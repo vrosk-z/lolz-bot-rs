@@ -294,7 +294,7 @@ fn text_helpers_handle_unicode_and_html() {
     assert_eq!(snippet("[IMG]\n\nПривет   мир\n\n[IMG]", 50), "Привет мир");
     assert_eq!(format_duration_ru(Some(65_100)), "18ч 05м");
     assert_eq!(format_duration_ru(Some(90_000)), "1д 1ч");
-    assert_eq!(format_duration_ru(None), "—");
+    assert_eq!(format_duration_ru(None), "-");
     assert_eq!(guess_cooldown_label(Some(18 * 3600)), "~18ч");
     assert_eq!(guess_cooldown_label(Some(12 * 3600)), "~12ч");
     assert_eq!(guess_cooldown_label(None), "?");
