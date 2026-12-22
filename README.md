@@ -1,6 +1,6 @@
 # lolz-bot-rs
 
-Self-hosted Telegram bot for the Lolzteam forum written in Rust. It bumps your threads when the API allows it, watches threads for replies and bumps, tracks forum listings for bump analytics and new threads, and stores runtime settings in SQLite. Single owner, single process, one SQLite file.
+Self-hosted Telegram bot for the Lolzteam forum written in Rust. It bumps your threads when the API allows it, watches threads for replies and bumps, tracks forum listings for bump analytics and new threads, and stores runtime settings in SQLite. Single owner, single process, one SQLite file. The bot UI is in Russian.
 
 ## Features
 
@@ -52,11 +52,11 @@ Observed endpoints, scopes, and quirks are documented in [docs/API.md](docs/API.
 
 ### Design notes
 
-- `bump.next_available_time` is the cooldown source of truth; the bot caches it and skips threads whose next bump is in the future.
-- Tracker ingest, poller cursors with events, and bump success with its outbox event are each committed atomically.
-- One SQLite connection serializes short writes (`WAL`, `synchronous = FULL`, `foreign_keys = ON`, `busy_timeout = 10s`). No transaction spans network I/O.
-- Background jobs are supervised: an unexpected exit or panic cancels the bot and fails the process instead of degrading silently.
-- HTTP transports are thin wrappers with explicit error mapping; tests mock HTTP rather than modules.
+- Cooldowns come from `bump.next_available_time` rather than hardcoded timers.
+- Tracker ingest, poller cursors with events, and bump success with its outbox event commit atomically.
+- One SQLite connection serializes short writes (`WAL`, `synchronous = FULL`, `foreign_keys = ON`, `busy_timeout = 10s`); no transaction spans network I/O.
+- Unexpected background job exits or panics cancel the bot and fail the process instead of degrading silently.
+- Old delivered/failed outbox entries (30 days), bump events (90 days), and unreferenced cached threads (30 days) are pruned daily.
 
 ## Configuration
 
@@ -66,7 +66,7 @@ Copy `.env.example` to `.env` (mode `0600`):
 | --- | --- | --- | --- |
 | `ADMIN_ID` | yes | - | Owner Telegram user id (private chat only). |
 | `TG_BOT_TOKEN` | yes | - | Telegram bot token from BotFather. |
-| `LOLZ_API_TOKEN` | yes | - | Lolzteam API token with `read` and `post` scopes. |
+| `LOLZ_API_TOKEN` | yes | - | Lolzteam API token with `read` and `post` scopes ([account/api](https://lolz.live/account/api)). |
 | `DB_PATH` | no | `data/lolz-bot.db` | SQLite database path (parent directory is created automatically). |
 | `LOLZ_API_BASE_URL` | no | `https://prod-api.lolz.live` | Override for tests or a proxy. |
 | `TG_API_BASE_URL` | no | `https://api.telegram.org` | Override for tests or a local Bot API server. |
@@ -111,10 +111,26 @@ Thread references accept numeric ids or `lolz.team`, `lolz.live`, `lolz.guru` th
 
 ## Build and run
 
+### Prebuilt Linux binary
+
+Download `lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/vrosk-z/lolz-bot-rs/releases), verify the checksum, and run:
+
+```sh
+sha256sum -c SHA256SUMS
+tar -xzf lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz
+cd lolz-bot-<tag>-x86_64-unknown-linux-gnu
+cp .env.example .env   # fill ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN
+chmod 600 .env
+./lolz-bot check       # validates config, Telegram token, and Lolz API token
+./lolz-bot serve
+```
+
+### Build from source
+
 ```sh
 cp .env.example .env   # fill ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN
 cargo build --release
-./target/release/lolz-bot check   # validates config, Telegram token, and Lolz API token
+./target/release/lolz-bot check
 ./target/release/lolz-bot serve
 ```
 
