@@ -1,7 +1,9 @@
 //! Application composition, background task supervision, and CLI entrypoints.
 
+use std::future::Future;
 use std::sync::Arc;
 
+use tokio::task::{JoinError, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::bot::router::run_bot;
@@ -30,6 +32,51 @@ pub enum AppError {
     /// Telegram failure.
     #[error(transparent)]
     Telegram(#[from] TelegramError),
+    /// A background job stopped or panicked before shutdown was requested.
+    #[error("background job failed: {0}")]
+    Job(String),
+}
+
+fn job_failure(result: Result<&'static str, JoinError>) -> AppError {
+    match result {
+        Ok(name) => AppError::Job(format!("{name} stopped unexpectedly")),
+        Err(error) => AppError::Job(format!("{error}")),
+    }
+}
+
+async fn supervise<F>(
+    bot: F,
+    cancel: &CancellationToken,
+    mut jobs: JoinSet<&'static str>,
+) -> Result<(), AppError>
+where
+    F: Future<Output = Result<(), TelegramError>>,
+{
+    tokio::pin!(bot);
+    let mut shutdown_error = None;
+    let result = tokio::select! {
+        result = &mut bot => {
+            cancel.cancel();
+            while let Some(joined) = jobs.join_next().await {
+                if let Err(error) = joined {
+                    tracing::error!(%error, "background job failed during shutdown");
+                    shutdown_error.get_or_insert(AppError::Job(error.to_string()));
+                }
+            }
+            match (result, shutdown_error) {
+                (Ok(()), Some(error)) => Err(error),
+                (Ok(()), None) => Ok(()),
+                (Err(error), _) => Err(AppError::from(error)),
+            }
+        }
+        Some(joined) = jobs.join_next() => {
+            cancel.cancel();
+            jobs.abort_all();
+            while jobs.join_next().await.is_some() {}
+            Err(job_failure(joined))
+        }
+    };
+    result
 }
 
 async fn build_context(config: &Config) -> Result<Arc<AppContext>, AppError> {
@@ -95,14 +142,80 @@ pub async fn run(config: Config) -> Result<(), AppError> {
         signal_cancel.cancel();
     });
 
-    let tracker = tokio::spawn(run_tracker(Arc::clone(&ctx), cancel.child_token()));
-    let poller = tokio::spawn(run_poller(Arc::clone(&ctx), cancel.child_token()));
-    let bumper = tokio::spawn(run_bumper(Arc::clone(&ctx), cancel.child_token()));
-    let notifier = tokio::spawn(run_notifier(Arc::clone(&ctx), cancel.child_token()));
+    let mut jobs: JoinSet<&'static str> = JoinSet::new();
+    {
+        let ctx = Arc::clone(&ctx);
+        let token = cancel.child_token();
+        jobs.spawn(async move {
+            run_tracker(ctx, token).await;
+            "tracker"
+        });
+    }
+    {
+        let ctx = Arc::clone(&ctx);
+        let token = cancel.child_token();
+        jobs.spawn(async move {
+            run_poller(ctx, token).await;
+            "poller"
+        });
+    }
+    {
+        let ctx = Arc::clone(&ctx);
+        let token = cancel.child_token();
+        jobs.spawn(async move {
+            run_bumper(ctx, token).await;
+            "bumper"
+        });
+    }
+    {
+        let ctx = Arc::clone(&ctx);
+        let token = cancel.child_token();
+        jobs.spawn(async move {
+            run_notifier(ctx, token).await;
+            "notifier"
+        });
+    }
 
-    let bot_result = run_bot(Arc::clone(&ctx), cancel.child_token()).await;
-    cancel.cancel();
-    let _ = tokio::join!(tracker, poller, bumper, notifier, signal_task);
+    let result = supervise(
+        run_bot(Arc::clone(&ctx), cancel.child_token()),
+        &cancel,
+        jobs,
+    )
+    .await;
+    signal_task.abort();
+    let _ = signal_task.await;
     ctx.db.close().await;
-    bot_result.map_err(AppError::from)
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn supervise_fails_when_a_job_exits_early() {
+        let cancel = CancellationToken::new();
+        let mut jobs = JoinSet::new();
+        jobs.spawn(async { "tracker" });
+        let bot = std::future::pending::<Result<(), TelegramError>>();
+        let result = supervise(bot, &cancel, jobs).await;
+        assert!(matches!(result, Err(AppError::Job(_))));
+        assert!(cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::panic)]
+    async fn supervise_fails_when_a_job_panics() {
+        let cancel = CancellationToken::new();
+        let mut jobs = JoinSet::new();
+        jobs.spawn(async {
+            panic!("boom");
+        });
+        let bot = std::future::pending::<Result<(), TelegramError>>();
+        let result = supervise(bot, &cancel, jobs).await;
+        match result {
+            Err(AppError::Job(message)) => assert!(message.contains("panicked")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+    }
 }
