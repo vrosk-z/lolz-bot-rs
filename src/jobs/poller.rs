@@ -32,12 +32,15 @@ enum PollError {
 
 impl PollError {
     fn rate_limit_wait(&self) -> Option<i64> {
-        let retry_after = match self {
+        match self {
             Self::ThreadFetch(LolzError::RateLimited { retry_after_sec })
-            | Self::PostsFetch(LolzError::RateLimited { retry_after_sec }) => *retry_after_sec,
+            | Self::PostsFetch(LolzError::RateLimited { retry_after_sec }) => Some(
+                retry_after_sec
+                    .unwrap_or(1)
+                    .clamp(1, MAX_RATE_LIMIT_WAIT_SEC),
+            ),
             _ => None,
-        };
-        Some(retry_after.unwrap_or(1).clamp(1, MAX_RATE_LIMIT_WAIT_SEC))
+        }
     }
 }
 
@@ -66,10 +69,13 @@ pub async fn poll_once(ctx: &AppContext) -> Result<(), StorageError> {
     }
 
     let total = due.len();
+    let mut succeeded = 0usize;
     let mut last_error: Option<String> = None;
     for (index, subscription) in due.iter().enumerate() {
         match poll_subscription(ctx, subscription, now).await {
-            Ok(()) => {}
+            Ok(()) => {
+                succeeded = succeeded.saturating_add(1);
+            }
             Err(error) => {
                 let message = format!("thread {}: {error}", subscription.thread_id);
                 tracing::warn!(%message, "subscription poll failed");
@@ -90,13 +96,15 @@ pub async fn poll_once(ctx: &AppContext) -> Result<(), StorageError> {
         }
     }
 
-    ctx.db.set_state_i64(STATE_LAST_POLL_AT, now, now).await?;
+    if succeeded > 0 {
+        ctx.db.set_state_i64(STATE_LAST_POLL_AT, now, now).await?;
+    }
     match last_error {
         Some(error) => {
             ctx.db.set_state(STATE_LAST_POLL_ERROR, &error, now).await?;
         }
         None => {
-            ctx.db.clear_state(STATE_LAST_POLL_ERROR, now).await?;
+            ctx.db.clear_state(STATE_LAST_POLL_ERROR).await?;
         }
     }
     Ok(())

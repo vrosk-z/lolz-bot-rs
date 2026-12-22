@@ -716,3 +716,131 @@ async fn tracker_rate_limit_stops_forum_cycle() {
         .expect("error state");
     assert!(error.contains("rate limited"), "unexpected error: {error}");
 }
+
+#[tokio::test]
+async fn poller_continues_past_non_rate_limit_errors() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.upsert_subscription(800, WatchEvents::ALL, 10, 1000, now)
+        .await
+        .expect("sub 800");
+    db.upsert_subscription(801, WatchEvents::ALL, 10, 1000, now)
+        .await
+        .expect("sub 801");
+
+    let mut server = Server::new_async().await;
+    let missing = server
+        .mock("GET", "/threads/800")
+        .with_status(404)
+        .with_body(r#"{"errors":["not found"]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let healthy = server
+        .mock("GET", "/threads/801")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(801, 2000, false, None)
+        ))
+        .expect(1)
+        .create_async()
+        .await;
+    let _posts = server
+        .mock("GET", "/posts")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(r#"{"posts":[]}"#)
+        .create_async()
+        .await;
+
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    poll_once(&ctx).await.expect("poll");
+
+    missing.assert_async().await;
+    healthy.assert_async().await;
+    let sub_801 = db.get_subscription(801).await.expect("get").expect("sub");
+    assert_eq!(sub_801.cursor_bump_ts, 2000);
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+}
+
+#[tokio::test]
+async fn bumper_honors_retry_after_longer_than_poll_interval() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.add_bump_thread(810, now).await.expect("add 810");
+
+    let mut server = Server::new_async().await;
+    let _limited = server
+        .mock("GET", "/threads/810")
+        .with_status(429)
+        .with_header("retry-after", "180")
+        .with_body(r#"{"errors":["slow down"]}"#)
+        .expect(1)
+        .create_async()
+        .await;
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    let wait = bump_once(&ctx).await;
+    assert!(wait >= 179, "expected wait >= 179, got {wait}");
+}
+
+#[tokio::test]
+async fn tracker_suppresses_new_thread_alerts_when_track_pages_increases() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.set_setting_validated(KEY_TRACK_PAGES, "1", now)
+        .await
+        .expect("pages 1");
+    db.add_forum(910, "Forum", now).await.expect("forum");
+    db.set_forum_alert_new(910, true).await.expect("enable new");
+
+    let mut first = Server::new_async().await;
+    let _p1 = first
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{{"thread_id":900,"node_id":910,"title":"Base","user_id":1,"username":"a","view_url":"https://lolz.team/threads/900/","sticky":false,"discussion_open":true,"discussion_state":"visible","post_date":{now},"last_bump_date":{now},"last_post_id":1,"last_post_date":{now},"reply_count":0,"view_count":5}}]}}"#
+        ))
+        .create_async()
+        .await;
+    let ctx1 = context(&db, &first.url(), "http://127.0.0.1:9");
+    track_once(&ctx1).await.expect("baseline");
+
+    db.set_setting_validated(KEY_TRACK_PAGES, "2", now)
+        .await
+        .expect("pages 2");
+    let mut second = Server::new_async().await;
+    let _p2 = second
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("forum_id".into(), "910".into()),
+            mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            mockito::Matcher::UrlEncoded("limit".into(), "20".into()),
+        ]))
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{{"thread_id":900,"node_id":910,"title":"Base","user_id":1,"username":"a","view_url":"https://lolz.team/threads/900/","sticky":false,"discussion_open":true,"discussion_state":"visible","post_date":{now},"last_bump_date":{now},"last_post_id":1,"last_post_date":{now},"reply_count":0,"view_count":5}}]}}"#
+        ))
+        .create_async()
+        .await;
+    let _p2_extra = second
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("forum_id".into(), "910".into()),
+            mockito::Matcher::UrlEncoded("page".into(), "2".into()),
+            mockito::Matcher::UrlEncoded("limit".into(), "20".into()),
+        ]))
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{{"thread_id":901,"node_id":910,"title":"Older page 2","user_id":2,"username":"b","view_url":"https://lolz.team/threads/901/","sticky":false,"discussion_open":true,"discussion_state":"visible","post_date":{now},"last_bump_date":{now},"last_post_id":2,"last_post_date":{now},"reply_count":0,"view_count":5}}]}}"#
+        ))
+        .create_async()
+        .await;
+    let ctx2 = context(&db, &second.url(), "http://127.0.0.1:9");
+    track_once(&ctx2).await.expect("widened cycle");
+    assert_eq!(
+        db.pending_outbox_count().await.expect("no widening spam"),
+        0
+    );
+}

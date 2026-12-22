@@ -6,6 +6,7 @@ use frankenstein::types::{CallbackQuery, MaybeInaccessibleMessage, Message};
 use frankenstein::updates::{Update, UpdateContent};
 use tokio_util::sync::CancellationToken;
 
+use crate::app::AppError;
 use crate::bot::commands::{parse_command, BumpAction, Command, ForumAction, SettingsAction};
 use crate::context::AppContext;
 use crate::domain::bump::is_bump_due;
@@ -34,7 +35,7 @@ use crate::telegram::TelegramError;
 const POLL_TIMEOUT_SECS: u32 = 25;
 
 /// Run the Telegram long-polling loop until cancelled or the bot stops.
-pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<(), TelegramError> {
+pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<(), AppError> {
     ctx.tg.delete_webhook().await?;
     let me = ctx.tg.get_me().await?;
     tracing::info!(username = %me.username.unwrap_or_default(), "telegram bot connected");
@@ -55,7 +56,7 @@ pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<
         tracing::warn!(%error, "failed to register telegram commands");
     }
 
-    let mut offset = ctx.db.get_state_i64(STATE_TG_OFFSET).await.ok().flatten();
+    let mut offset = ctx.db.get_state_i64(STATE_TG_OFFSET).await?;
     let mut backoff_secs: u64 = 3;
 
     loop {
@@ -83,11 +84,11 @@ pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<
             }
             Err(TelegramError::Unauthorized) => {
                 tracing::error!("telegram rejected the bot token");
-                return Err(TelegramError::Unauthorized);
+                return Err(AppError::Telegram(TelegramError::Unauthorized));
             }
             Err(TelegramError::Conflict) => {
                 tracing::error!("another process is polling this bot token");
-                return Err(TelegramError::Conflict);
+                return Err(AppError::Telegram(TelegramError::Conflict));
             }
             Err(TelegramError::RateLimited { retry_after }) => {
                 let delay = u64::from(retry_after.unwrap_or(1).clamp(1, 60));
@@ -124,7 +125,7 @@ fn message_authorized(message: &Message, admin_id: i64) -> bool {
     let from_ok = message
         .from
         .as_ref()
-        .is_some_and(|user| is_admin_user(user.id, admin_id));
+        .is_some_and(|user| !user.is_bot && is_admin_user(user.id, admin_id));
     from_ok && message.chat.id == admin_id
 }
 
@@ -133,7 +134,13 @@ async fn handle_message(ctx: &AppContext, message: &Message) {
         tracing::warn!("ignored message from unauthorized chat or user");
         return;
     }
-    let text = message.text.as_deref().unwrap_or("").trim();
+    let Some(raw_text) = message.text.as_deref() else {
+        return;
+    };
+    let text = raw_text.trim();
+    if text.is_empty() {
+        return;
+    }
     if !text.starts_with('/') {
         reply_text(ctx, "Панель: /menu · справка: /help").await;
         return;

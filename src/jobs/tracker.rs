@@ -13,7 +13,9 @@ use crate::domain::text::clean_multiline;
 use crate::domain::thread::ThreadInfo;
 use crate::lolz::LolzError;
 use crate::storage::forums::TrackedForum;
-use crate::storage::state::{STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR};
+use crate::storage::state::{
+    STATE_LAST_PRUNE_AT, STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR, STATE_LAST_TRACK_PAGES,
+};
 use crate::storage::subscriptions::Subscription;
 use crate::storage::threads::BumpEventInput;
 use crate::storage::{now_epoch, Database, StorageError};
@@ -22,6 +24,7 @@ const PAGE_LIMIT: u32 = 20;
 const REQUEST_SPACING: Duration = Duration::from_millis(250);
 const NEW_THREAD_MAX_AGE_SEC: i64 = 24 * 3600;
 const NEW_THREAD_TEXT_LIMIT: usize = 3000;
+const PRUNE_INTERVAL_SEC: i64 = 86_400;
 
 struct ListingItem {
     info: ThreadInfo,
@@ -34,6 +37,7 @@ pub async fn run_tracker(ctx: Arc<AppContext>, cancel: CancellationToken) {
         if let Err(error) = track_once(&ctx).await {
             tracing::warn!(%error, "tracker cycle failed");
         }
+        maybe_prune(&ctx, now_epoch()).await;
         let interval = ctx
             .db
             .runtime_settings()
@@ -47,15 +51,43 @@ pub async fn run_tracker(ctx: Arc<AppContext>, cancel: CancellationToken) {
     }
 }
 
+async fn maybe_prune(ctx: &AppContext, now: i64) {
+    let last_prune = match ctx.db.get_state_i64(STATE_LAST_PRUNE_AT).await {
+        Ok(value) => value.unwrap_or(0),
+        Err(error) => {
+            tracing::warn!(%error, "failed to read last prune timestamp");
+            return;
+        }
+    };
+    if now.saturating_sub(last_prune) < PRUNE_INTERVAL_SEC {
+        return;
+    }
+    if let Err(error) = ctx.db.prune_stale_data(now).await {
+        tracing::warn!(%error, "stale data pruning failed");
+        return;
+    }
+    if let Err(error) = ctx.db.set_state_i64(STATE_LAST_PRUNE_AT, now, now).await {
+        tracing::warn!(%error, "failed to persist last prune timestamp");
+    }
+}
+
 /// Run one tracker cycle over all tracked forums.
 pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
     let now = now_epoch();
     let settings = ctx.db.runtime_settings().await?;
     let forums = ctx.db.list_forums().await?;
     let pages = u32::try_from(settings.track_pages).unwrap_or(1).clamp(1, 5);
+    let previous_pages = ctx
+        .db
+        .get_state_i64(STATE_LAST_TRACK_PAGES)
+        .await?
+        .and_then(|value| u32::try_from(value).ok());
+    // When track_pages increases, threads on the newly included pages must be baselined silently.
+    let suppress_new_threads = previous_pages.is_some_and(|prev| pages > prev);
     let mut last_error: Option<String> = None;
+    let mut succeeded = 0usize;
 
-    for forum in &forums {
+    for (index, forum) in forums.iter().enumerate() {
         let mut items: Vec<ListingItem> = Vec::new();
         let mut seen: HashSet<i64> = HashSet::new();
         let mut failed: Option<(String, bool)> = None;
@@ -110,8 +142,9 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
         if items.is_empty() {
             continue;
         }
-        match ingest_forum(ctx, forum, &items, now).await {
+        match ingest_forum(ctx, forum, &items, now, suppress_new_threads).await {
             Ok(recorded) => {
+                succeeded = succeeded.saturating_add(1);
                 tracing::debug!(
                     forum_id = forum.forum_id,
                     threads = items.len(),
@@ -128,14 +161,19 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
                 last_error = Some(message);
             }
         }
-        if !forums.is_empty() {
+        if index.saturating_add(1) < forums.len() {
             tokio::time::sleep(REQUEST_SPACING).await;
         }
     }
 
-    ctx.db.set_state_i64(STATE_LAST_TRACK_AT, now, now).await?;
     if last_error.is_none() {
-        ctx.db.clear_state(STATE_LAST_TRACK_ERROR, now).await?;
+        ctx.db
+            .set_state_i64(STATE_LAST_TRACK_PAGES, i64::from(pages), now)
+            .await?;
+        ctx.db.clear_state(STATE_LAST_TRACK_ERROR).await?;
+    }
+    if forums.is_empty() || succeeded > 0 {
+        ctx.db.set_state_i64(STATE_LAST_TRACK_AT, now, now).await?;
     }
     Ok(())
 }
@@ -145,6 +183,7 @@ async fn ingest_forum(
     forum: &TrackedForum,
     items: &[ListingItem],
     now: i64,
+    suppress_new_threads: bool,
 ) -> Result<usize, StorageError> {
     let mode = forum.mode()?;
     let watch_new = forum.watches_new();
@@ -183,6 +222,7 @@ async fn ingest_forum(
 
         let is_fresh_thread = existing.is_none()
             && has_baseline
+            && !suppress_new_threads
             && watch_new
             && info.is_open
             && (info.post_date == 0

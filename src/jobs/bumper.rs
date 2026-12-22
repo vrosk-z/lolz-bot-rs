@@ -19,7 +19,7 @@ const UNKNOWN_STATE_BACKOFF_SEC: i64 = 300;
 
 enum BumpCheck {
     Continue,
-    RateLimited,
+    RateLimited(u64),
 }
 
 /// Manual bump failure.
@@ -75,6 +75,7 @@ pub async fn bump_once(ctx: &AppContext) -> u64 {
             return 60;
         }
     };
+    let mut rate_limit_wait: Option<u64> = None;
     for thread in threads.into_iter().filter(|row| row.enabled != 0) {
         if thread
             .next_available_at
@@ -89,14 +90,16 @@ pub async fn bump_once(ctx: &AppContext) -> u64 {
                 BumpCheck::Continue
             }
         };
-        if matches!(step, BumpCheck::RateLimited) {
+        if let BumpCheck::RateLimited(wait_secs) = step {
+            rate_limit_wait = Some(wait_secs);
             break;
         }
         tokio::time::sleep(REQUEST_SPACING).await;
     }
-    u64::try_from(settings.bump_poll_interval_sec)
+    let configured = u64::try_from(settings.bump_poll_interval_sec)
         .unwrap_or(60)
-        .clamp(30, 3600)
+        .clamp(30, 3600);
+    rate_limit_wait.map_or(configured, |wait| wait.max(configured).clamp(1, 3600))
 }
 
 async fn check_and_bump(
@@ -121,7 +124,8 @@ async fn check_and_bump(
                 .set_state(STATE_LAST_BUMP_ERROR, &message, now)
                 .await?;
             if matches!(error, LolzError::RateLimited { .. }) {
-                return Ok(BumpCheck::RateLimited);
+                let wait_secs = u64::try_from(backoff.saturating_sub(now)).unwrap_or(60);
+                return Ok(BumpCheck::RateLimited(wait_secs));
             }
             return Ok(BumpCheck::Continue);
         }
@@ -136,9 +140,11 @@ async fn check_and_bump(
         } else {
             info.bump_error.as_deref()
         };
-        let next_check = info
-            .bump_next_available
-            .unwrap_or(now.saturating_add(UNKNOWN_STATE_BACKOFF_SEC));
+        let next_check = info.bump_next_available.unwrap_or_else(|| {
+            let attempts = u32::try_from(thread.error_attempts.max(0)).unwrap_or(0);
+            bump_error_backoff(now, attempts, None)
+                .max(now.saturating_add(UNKNOWN_STATE_BACKOFF_SEC))
+        });
         ctx.db
             .update_bump_check(thread.thread_id, Some(next_check), now, error)
             .await?;
@@ -148,7 +154,7 @@ async fn check_and_bump(
     match ctx.lolz.bump_thread(thread.thread_id).await {
         Ok(_) => {
             execute_bump_success(ctx, thread.thread_id, info, now).await?;
-            ctx.db.clear_state(STATE_LAST_BUMP_ERROR, now).await?;
+            ctx.db.clear_state(STATE_LAST_BUMP_ERROR).await?;
             tracing::info!(thread_id = thread.thread_id, "auto-bumped thread");
             Ok(BumpCheck::Continue)
         }
@@ -186,7 +192,8 @@ async fn check_and_bump(
                 .update_bump_check(thread.thread_id, Some(backoff), now, Some(&message))
                 .await?;
             if rate_limited {
-                Ok(BumpCheck::RateLimited)
+                let wait_secs = u64::try_from(backoff.saturating_sub(now)).unwrap_or(60);
+                Ok(BumpCheck::RateLimited(wait_secs))
             } else {
                 Ok(BumpCheck::Continue)
             }
@@ -258,13 +265,26 @@ pub async fn manual_bump(
     match ctx.lolz.bump_thread(thread_id).await {
         Ok(_) => {
             let payload = execute_bump_success(ctx, thread_id, info, now).await?;
-            ctx.db.clear_state(STATE_LAST_BUMP_ERROR, now).await?;
+            ctx.db.clear_state(STATE_LAST_BUMP_ERROR).await?;
             Ok(ManualBumpOutcome::Bumped { payload })
         }
         Err(error) => {
             let message = error.to_string();
+            let existing = ctx.db.get_bump_thread(thread_id).await?;
+            let next_available = match &error {
+                LolzError::RateLimited { retry_after_sec } => {
+                    let attempts = existing
+                        .as_ref()
+                        .and_then(|row| u32::try_from(row.error_attempts.max(0)).ok())
+                        .unwrap_or(0);
+                    Some(bump_error_backoff(now, attempts, *retry_after_sec))
+                }
+                _ => existing
+                    .and_then(|row| row.next_available_at)
+                    .or(info.bump_next_available),
+            };
             ctx.db
-                .update_bump_check(thread_id, None, now, Some(&message))
+                .update_bump_check(thread_id, next_available, now, Some(&message))
                 .await?;
             ctx.db
                 .set_state(STATE_LAST_BUMP_ERROR, &message, now)

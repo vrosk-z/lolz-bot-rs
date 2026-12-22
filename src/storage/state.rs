@@ -6,6 +6,10 @@ use super::{Database, StorageResult};
 pub const STATE_TG_OFFSET: &str = "tg_update_offset";
 /// Last successful tracker cycle timestamp.
 pub const STATE_LAST_TRACK_AT: &str = "last_track_at";
+/// Last tracked page depth used for baseline widening protection.
+pub const STATE_LAST_TRACK_PAGES: &str = "last_track_pages";
+/// Last stale-data pruning timestamp.
+pub const STATE_LAST_PRUNE_AT: &str = "last_prune_at";
 /// Last tracker cycle error.
 pub const STATE_LAST_TRACK_ERROR: &str = "last_track_error";
 /// Last successful subscription poll timestamp.
@@ -77,7 +81,7 @@ impl Database {
     }
 
     /// Remove an optional state value.
-    pub async fn clear_state(&self, name: &str, _now: i64) -> StorageResult<()> {
+    pub async fn clear_state(&self, name: &str) -> StorageResult<()> {
         sqlx::query("DELETE FROM job_state WHERE name = ?")
             .bind(name)
             .execute(self.pool())

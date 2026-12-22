@@ -238,4 +238,36 @@ impl Database {
         .await?;
         Ok(row)
     }
+
+    /// Prune expired outbox rows, old bump history, and unreferenced cached threads.
+    pub async fn prune_stale_data(&self, now: i64) -> StorageResult<()> {
+        let outbox_cutoff = now.saturating_sub(30 * 86_400);
+        let events_cutoff = now.saturating_sub(90 * 86_400);
+        let threads_cutoff = now.saturating_sub(30 * 86_400);
+        let mut tx = self.begin_immediate().await?;
+        sqlx::query(
+            "DELETE FROM outbox \
+             WHERE (delivered_at IS NOT NULL AND delivered_at < ?) \
+                OR (failed_at IS NOT NULL AND failed_at < ?)",
+        )
+        .bind(outbox_cutoff)
+        .bind(outbox_cutoff)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM bump_events WHERE bump_ts < ?")
+            .bind(events_cutoff)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "DELETE FROM threads \
+             WHERE updated_at < ? \
+               AND thread_id NOT IN (SELECT thread_id FROM subscriptions) \
+               AND thread_id NOT IN (SELECT thread_id FROM bump_threads)",
+        )
+        .bind(threads_cutoff)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
 }

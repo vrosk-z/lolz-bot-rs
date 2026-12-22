@@ -104,9 +104,6 @@ pub struct ThreadDto {
     /// Reply count.
     #[serde(default)]
     pub reply_count: i64,
-    /// Post count including the first post.
-    #[serde(default)]
-    pub post_count: i64,
     /// View count.
     #[serde(default)]
     pub view_count: i64,

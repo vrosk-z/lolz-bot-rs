@@ -50,10 +50,10 @@ async fn supervise<F>(
     mut jobs: JoinSet<&'static str>,
 ) -> Result<(), AppError>
 where
-    F: Future<Output = Result<(), TelegramError>>,
+    F: Future<Output = Result<(), AppError>>,
 {
     enum Wake {
-        Bot(Result<(), TelegramError>),
+        Bot(Result<(), AppError>),
         Job(Result<&'static str, JoinError>),
     }
 
@@ -91,7 +91,7 @@ where
     match (bot_result, shutdown_error) {
         (Ok(()), Some(error)) => Err(error),
         (Ok(()), None) => Ok(()),
-        (Err(error), _) => Err(AppError::from(error)),
+        (Err(error), _) => Err(error),
     }
 }
 
@@ -212,7 +212,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let mut jobs = JoinSet::new();
         jobs.spawn(async { "tracker" });
-        let bot = std::future::pending::<Result<(), TelegramError>>();
+        let bot = std::future::pending::<Result<(), AppError>>();
         let result = supervise(bot, &cancel, jobs).await;
         assert!(matches!(result, Err(AppError::Job(_))));
         assert!(cancel.is_cancelled());
@@ -249,7 +249,7 @@ mod tests {
         jobs.spawn(async {
             panic!("boom");
         });
-        let bot = std::future::pending::<Result<(), TelegramError>>();
+        let bot = std::future::pending::<Result<(), AppError>>();
         let result = supervise(bot, &cancel, jobs).await;
         match result {
             Err(AppError::Job(message)) => assert!(message.contains("panicked")),

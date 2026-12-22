@@ -19,8 +19,11 @@ pub enum TelegramError {
     #[error("telegram forbade the operation")]
     Forbidden,
     /// Telegram rejected request parameters.
-    #[error("telegram rejected the request")]
-    BadRequest,
+    #[error("telegram rejected the request: {description}")]
+    BadRequest {
+        /// Sanitized API error description.
+        description: String,
+    },
     /// Telegram server failure.
     #[error("telegram server failure")]
     Server,

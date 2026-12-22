@@ -310,9 +310,7 @@ async fn job_state_round_trip() {
         db.get_state_i64(STATE_LAST_POLL_AT).await.expect("get"),
         Some(1234)
     );
-    db.clear_state(STATE_LAST_POLL_AT, now)
-        .await
-        .expect("clear");
+    db.clear_state(STATE_LAST_POLL_AT).await.expect("clear");
     assert!(db
         .get_state(STATE_LAST_POLL_AT)
         .await
@@ -321,13 +319,114 @@ async fn job_state_round_trip() {
 }
 
 #[tokio::test]
-async fn migrations_remove_private_message_schema() {
+async fn clean_schema_has_expected_columns_and_no_legacy_tables() {
     let (_dir, db) = open_db().await;
-    let row: Option<(String,)> = sqlx::query_as(
+    let legacy: Option<(String,)> = sqlx::query_as(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'pm_conversations'",
     )
     .fetch_optional(db.pool())
     .await
     .expect("schema query");
-    assert!(row.is_none());
+    assert!(legacy.is_none());
+
+    let forum_cols: Vec<(i64, String)> = sqlx::query_as("PRAGMA table_info(tracked_forums)")
+        .fetch_all(db.pool())
+        .await
+        .expect("forum columns");
+    assert!(forum_cols.iter().any(|(_, name)| name == "alert_new"));
+
+    let bump_cols: Vec<(i64, String)> = sqlx::query_as("PRAGMA table_info(bump_threads)")
+        .fetch_all(db.pool())
+        .await
+        .expect("bump columns");
+    assert!(bump_cols.iter().any(|(_, name)| name == "error_attempts"));
+}
+
+#[tokio::test]
+async fn prune_stale_data_keeps_recent_and_referenced_rows() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    let old = now - 40 * 86_400;
+    let very_old = now - 100 * 86_400;
+
+    let mut tx = db.begin_immediate().await.expect("tx");
+    Database::upsert_thread_meta_tx(&mut tx, &sample_thread(1, old), old)
+        .await
+        .expect("old unreferenced thread");
+    Database::upsert_thread_meta_tx(&mut tx, &sample_thread(2, old), old)
+        .await
+        .expect("old subscribed thread");
+    Database::upsert_thread_meta_tx(&mut tx, &sample_thread(3, now), now)
+        .await
+        .expect("fresh thread");
+    Database::insert_bump_event_tx(
+        &mut tx,
+        &BumpEventInput {
+            forum_id: 1039,
+            thread_id: 3,
+            user_id: 1,
+            username: "old".to_owned(),
+            bump_ts: very_old,
+            detected_at: very_old,
+            interval_sec: None,
+            pos_before: None,
+            pos_after: 1,
+            live_pos_after: 1,
+            sticky: false,
+        },
+    )
+    .await
+    .expect("old event");
+    Database::insert_bump_event_tx(
+        &mut tx,
+        &BumpEventInput {
+            forum_id: 1039,
+            thread_id: 3,
+            user_id: 1,
+            username: "new".to_owned(),
+            bump_ts: now,
+            detected_at: now,
+            interval_sec: None,
+            pos_before: None,
+            pos_after: 1,
+            live_pos_after: 1,
+            sticky: false,
+        },
+    )
+    .await
+    .expect("new event");
+    tx.commit().await.expect("commit");
+
+    db.upsert_subscription(2, WatchEvents::ALL, 0, 0, old)
+        .await
+        .expect("sub");
+
+    let payload = EventPayload::ThreadBumped {
+        thread_id: 99,
+        title: "T".to_owned(),
+        view_url: "u".to_owned(),
+        forum_id: 1,
+        user_id: 1,
+        username: "u".to_owned(),
+        bump_ts: old,
+    };
+    db.enqueue_event(&payload, old).await.expect("enqueue");
+    let due = db.due_outbox(old, 10).await.expect("due");
+    db.mark_outbox_delivered(due[0].id, old)
+        .await
+        .expect("delivered");
+
+    db.prune_stale_data(now).await.expect("prune");
+
+    assert!(db.get_thread(1).await.expect("thread 1").is_none());
+    assert!(db.get_thread(2).await.expect("thread 2").is_some());
+    assert!(db.get_thread(3).await.expect("thread 3").is_some());
+    let recent = db.recent_bumps(1039, 10).await.expect("recent");
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].username, "new");
+    let (outbox_rows,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM outbox")
+        .fetch_one(db.pool())
+        .await
+        .expect("outbox count");
+    assert_eq!(outbox_rows, 0);
 }

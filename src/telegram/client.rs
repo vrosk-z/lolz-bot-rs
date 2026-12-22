@@ -32,13 +32,29 @@ impl fmt::Debug for TelegramClient {
     }
 }
 
-fn classify_api_error(code: u64, retry_after: Option<u32>) -> TelegramError {
+fn sanitize_description(raw: &str) -> String {
+    let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if single_line.is_empty() {
+        return "no error details".to_owned();
+    }
+    if single_line.chars().count() > 180 {
+        let mut truncated: String = single_line.chars().take(179).collect();
+        truncated.push('…');
+        truncated
+    } else {
+        single_line
+    }
+}
+
+fn classify_api_error(code: u64, retry_after: Option<u32>, description: &str) -> TelegramError {
     match code {
         401 => TelegramError::Unauthorized,
         403 => TelegramError::Forbidden,
         409 => TelegramError::Conflict,
         429 => TelegramError::RateLimited { retry_after },
-        400 => TelegramError::BadRequest,
+        400 => TelegramError::BadRequest {
+            description: sanitize_description(description),
+        },
         500..=599 => TelegramError::Server,
         other => TelegramError::Api {
             code: u16::try_from(other).unwrap_or(u16::MAX),
@@ -64,6 +80,7 @@ impl From<frankenstein::Error> for TelegramError {
                 api.parameters
                     .and_then(|parameters| parameters.retry_after)
                     .map(u32::from),
+                &api.description,
             ),
             frankenstein::Error::HttpReqwest(error) => map_reqwest_error(&error),
             frankenstein::Error::JsonDecode { .. } | frankenstein::Error::JsonEncode { .. } => {
