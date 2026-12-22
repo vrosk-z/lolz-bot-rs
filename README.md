@@ -1,113 +1,97 @@
 # lolz-bot-rs
 
-Self-hosted Telegram bot for the Lolzteam forum written in Rust. It bumps your threads when the API allows it, watches threads for replies and bumps, tracks forum listings for bump analytics and new threads, and stores runtime settings in SQLite. Single owner, single process, one SQLite file. The bot UI is in Russian.
+Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, single process, one SQLite file. Uses Telegram Bot API 10.5 Rich Messages (tables, collapsible quotes, styled inline buttons) with runtime RU/EN switching.
 
 ## Features
 
-- **Auto-bump**: `/bump add <url|id>` reads `bump.next_available_time` from `GET /threads/{id}` and calls `POST /threads/{id}/bump` only when `bump.can == true`. There are no hardcoded cooldown timers.
-- **Thread subscriptions**: `/watch <url|id> [all|replies|bumps]` starts from the current thread state, so old replies and bumps are not replayed.
-- **Forum tracker and analytics**: `/forums add <id>` polls listing pages, logs `bump_events`, and tracks positions (`/top`, `/bumps`). The first listing per forum is a silent baseline.
-- **Competitor bump alerts**: `/forums alert <id> off|above|all`. `above` fires when a competitor lands at or above your best thread in the forum, or in the top 10 when you have no thread there.
-- **New-thread alerts**: `/forums new <id> on|off` notifies about newly created open threads after the initial baseline. Only threads created within the last 24 hours are reported; the first-post text is capped at 3000 characters and deduplicated by `new_thread:{thread_id}`.
-- **Transactional outbox**: state changes and the events they produce are committed in one SQLite `BEGIN IMMEDIATE` transaction with deterministic dedup keys. Delivery supports quiet hours (MSK), global pause, HTTP 429 retry delays, and retry caps.
-- **Inline control panel**: only `ADMIN_ID` in a private chat is accepted.
+- **Auto-bump**: reads `bump.next_available_time` from `GET /threads/{id}` and calls `POST /threads/{id}/bump` only when `bump.can == true`.
+- **Thread subscriptions**: `/watch <url|id> [all|replies|bumps]` starts from the current thread state without replaying history.
+- **Forum tracker and analytics**: `/forums add <id>` logs bumps and tracks positions (`/top`, `/bumps`). First poll per forum is a silent baseline.
+- **Competitor and new-thread alerts**: `/forums alert <id> off|above|all` for bumps; `/forums new <id> on|off` for new open threads created within 24h. Widening `track_pages` baselines newly included pages silently.
+- **Transactional outbox**: state updates and events commit together in `BEGIN IMMEDIATE` transactions with deterministic dedup keys, quiet hours (MSK), global pause, HTTP 429 retry delays, and daily pruning (30d outbox/cache, 90d bump history).
+- **Rich UI and i18n**: tables for panels and analytics, `<details>` for long posts and reply digests, semantic button styles (`primary`, `success`, `danger`), and RU/EN toggle (`/lang [ru|en]`, menu button, localized Telegram command menus).
 
-The Lolzteam API token needs the `read` and `post` scopes.
+Access is restricted to `ADMIN_ID` in a private chat. The Lolzteam token requires `read` and `post` scopes ([account/api](https://lolz.live/account/api)).
 
-## Architecture
+## Layout
 
-| Module | Responsibility |
+| Path | Responsibility |
 | --- | --- |
-| `domain/` | Pure types and rules with no I/O: thread refs, bump rules, watch events, quiet hours, settings validation, event payloads and dedup keys, callbacks. |
-| `lolz/` | Typed Lolzteam API client (`reqwest`), wire models, sanitized errors. |
-| `telegram/` | Thin Bot API client (`frankenstein`) with sanitized errors and inline keyboard helpers. |
-| `storage/` | SQLite setup and repositories: settings, job state, forums, subscriptions, bump threads, thread cache, bump events, analytics, outbox. |
-| `jobs/` | Four background loops sharing `AppContext`: tracker, poller, bumper, notifier. |
-| `presentation/` | Pure HTML renderers and MSK time formatting. |
-| `bot/` | Slash command parser and update router. |
-| `app.rs` | Composition root, task supervision, graceful shutdown, `check` command. |
+| `src/domain/` | Pure rules: thread refs, bump policy, callbacks, i18n (`Lang`), settings, event payloads and dedup keys. |
+| `src/lolz/` | Typed Lolzteam API client (`reqwest`), wire models, sanitized errors. |
+| `src/telegram/` | Bot API 10.5 client (`frankenstein`), Rich Messages, styled inline keyboard helpers, sanitized errors. |
+| `src/storage/` | SQLite (`WAL`, `synchronous = FULL`, `foreign_keys = ON`, single connection), migrations, outbox, pruning. |
+| `src/jobs/` | Background loops: tracker, poller, bumper, notifier. |
+| `src/presentation/` | Pure Rich HTML view renderers (RU/EN) and MSK time formatting. |
+| `src/bot/` | Slash command parser and update router. |
+| `src/app.rs` | Composition root, task supervision, graceful shutdown, `check` command. |
 
-Observed endpoints, scopes, and quirks are documented in [docs/API.md](docs/API.md).
-
-### Design notes
-
-- Cooldowns come from `bump.next_available_time` rather than hardcoded timers.
-- Tracker ingest, poller cursors with events, and bump success with its outbox event commit atomically.
-- One SQLite connection serializes short writes (`WAL`, `synchronous = FULL`, `foreign_keys = ON`, `busy_timeout = 10s`); no transaction spans network I/O.
-- Unexpected background job exits or panics cancel the bot and fail the process instead of degrading silently.
-- Old delivered/failed outbox entries (30 days), bump events (90 days), and unreferenced cached threads (30 days) are pruned daily.
+API endpoints and quirks are documented in [docs/API.md](docs/API.md).
 
 ## Configuration
 
-Copy `.env.example` to `.env` (mode `0600`):
+Copy `.env.example` to `.env` (mode `0600`). A present but malformed `.env` fails startup.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `ADMIN_ID` | yes | - | Owner Telegram user id (private chat only). |
 | `TG_BOT_TOKEN` | yes | - | Telegram bot token from BotFather. |
-| `LOLZ_API_TOKEN` | yes | - | Lolzteam API token with `read` and `post` scopes ([account/api](https://lolz.live/account/api)). |
-| `DB_PATH` | no | `data/lolz-bot.db` | SQLite database path (parent directory is created automatically). |
+| `LOLZ_API_TOKEN` | yes | - | Lolzteam API bearer token (`read`, `post`). |
+| `DB_PATH` | no | `data/lolz-bot.db` | SQLite database path. |
 | `LOLZ_API_BASE_URL` | no | `https://prod-api.lolz.live` | Override for tests or a proxy. |
 | `TG_API_BASE_URL` | no | `https://api.telegram.org` | Override for tests or a local Bot API server. |
 | `LOG_LEVEL` | no | `info` | `tracing` filter. |
 
-Standard `HTTP_PROXY` and `HTTPS_PROXY` variables are honored by `reqwest` (`system-proxy`). A present but malformed `.env` is a startup error; a missing `.env` is ignored.
+Standard `HTTP_PROXY` and `HTTPS_PROXY` variables are honored.
 
 ### Runtime settings (SQLite)
 
-| Key | Default | Range / values |
+| Key | Default | Values |
 | --- | --- | --- |
 | `sub_poll_interval_sec` | `180` | `60..3600` |
 | `track_interval_sec` | `300` | `60..3600` |
-| `track_pages` | `3` | `1..5` pages of 20 threads |
+| `track_pages` | `3` | `1..5` (20 threads/page) |
 | `bump_poll_interval_sec` | `60` | `30..3600` |
-| `quiet_hours` | `off` | `off` or `HH:MM-HH:MM` (MSK, midnight wrap supported) |
+| `quiet_hours` | `off` | `off` or `HH:MM-HH:MM` (MSK) |
 | `paused` | `0` | Managed via `/pause` and `/resume` |
+| `lang` | `ru` | `ru` or `en` |
 
-## Bot commands
+## Commands
 
 | Command | Action |
 | --- | --- |
-| `/menu` | Main inline panel with positions, settings, and status buttons. |
-| `/thread <url\|id>` | Thread card with watch/bump actions. |
-| `/watch <url\|id> [all\|replies\|bumps]` | Subscribe from the current state. |
+| `/menu` | Main panel with positions, quick toggles, and language switch. |
+| `/thread <url\|id>` | Thread card with watch and bump actions. |
+| `/watch <url\|id> [all\|replies\|bumps]` | Subscribe from current state. |
 | `/unwatch <url\|id>` | Remove a subscription. |
 | `/subs` | List subscriptions. |
-| `/forums` | List tracked forums, bump alert modes, and new-thread toggles. |
-| `/forums add <id>` / `remove <id>` | Add or remove a tracked forum. |
-| `/forums alert <id> off\|above\|all` | Set competitor bump alert mode. |
-| `/forums new <id> on\|off` | Toggle new-thread alerts for a tracked forum. |
-| `/bump` | List auto-bump threads and cooldowns. |
-| `/bump add <url\|id>` / `remove <url\|id>` | Manage auto-bump threads. |
-| `/bump now <url\|id>` | Manual bump with confirmation button. |
-| `/top [forum_id]` | Top bumpers over 7 days. |
-| `/bumps [forum_id]` | Recent detected bumps. |
-| `/settings` / `/settings set <key> <value>` | Show or update runtime settings. |
-| `/status` | Counters, timestamps, last errors for all jobs, Telegram offset. |
+| `/forums [add\|remove <id>\|alert <id> off\|above\|all\|new <id> on\|off]` | Manage tracked forums and alerts. |
+| `/bump [add\|remove\|now <url\|id>]` | Manage auto-bump threads or trigger a confirmed bump. |
+| `/top [forum_id]`, `/bumps [forum_id]` | 7-day bumper ranking and recent bumps. |
+| `/settings [set <key> <value>]` | Show or update runtime settings. |
+| `/lang [ru\|en]` | Switch or toggle interface language. |
+| `/status` | Job timestamps, counters, queue size, and last errors. |
 | `/pause`, `/resume` | Pause or resume notifications. |
 
-Thread references accept numeric ids or `lolz.team`, `lolz.live`, `lolz.guru` thread URLs (including `slug.<id>`).
+Thread references accept numeric IDs or `lolz.team`, `lolz.live`, and `lolz.guru` thread URLs.
 
-## Build and run
+## Run
 
-### Prebuilt Linux binary
-
-Download `lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/vrosk-z/lolz-bot-rs/releases), verify the checksum, and run:
+Prebuilt Linux binary from [GitHub Releases](https://github.com/vrosk-z/lolz-bot-rs/releases) (`ubuntu-22.04`, glibc 2.35):
 
 ```sh
 sha256sum -c SHA256SUMS
 tar -xzf lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz
 cd lolz-bot-<tag>-x86_64-unknown-linux-gnu
-cp .env.example .env   # fill ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN
-chmod 600 .env
-./lolz-bot check       # validates config, Telegram token, and Lolz API token
+cp .env.example .env && chmod 600 .env
+./lolz-bot check
 ./lolz-bot serve
 ```
 
-### Build from source
+From source:
 
 ```sh
-cp .env.example .env   # fill ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN
+cp .env.example .env && chmod 600 .env
 cargo build --release
 ./target/release/lolz-bot check
 ./target/release/lolz-bot serve
@@ -115,13 +99,7 @@ cargo build --release
 
 Pass `--env-file PATH` to override `.env` discovery.
 
-### Release builds
-
-Pushing a `v*` tag runs `.github/workflows/release.yml` on `ubuntu-22.04` and publishes `lolz-bot-<tag>-x86_64-unknown-linux-gnu.tar.gz` with `SHA256SUMS` to GitHub Releases. The runner is pinned to Ubuntu 22.04 so the binary uses glibc 2.35, which keeps it runnable on Debian 12 and newer distributions. Local builds use the same `x86_64-unknown-linux-gnu` target by default.
-
 ### Podman and systemd
-
-`deploy/lolz-bot.service` runs the container built from `Dockerfile` with `--network=host` (no listening ports, works with host-loopback proxies), `--read-only`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, UID `10001`, and memory/CPU/PID limits:
 
 ```sh
 podman build --build-arg CARGO_BUILD_JOBS=1 -t localhost/lolz-bot:local .
@@ -134,27 +112,21 @@ install -m 0644 deploy/lolz-bot.service /etc/systemd/system/lolz-bot.service
 systemctl daemon-reload && systemctl enable --now lolz-bot.service
 ```
 
-Migrations are embedded in the binary and applied automatically on startup. Rebuild the container after pulling changes.
+The unit runs read-only with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, UID `10001`, and memory/CPU/PID limits.
 
-## Checks
+## Verify
 
 ```sh
-./scripts/verify-local.sh          # fmt, clippy -D warnings, tests, deny, shellcheck, systemd unit
-./scripts/verify-local.sh --release
+./scripts/verify-local.sh
 ```
 
-The test suite runs offline and covers:
-
-- `proptest` invariants for thread references, callbacks, bump rules, and settings.
-- SQLite repositories and migrations on temporary files.
-- `mockito` contract tests for the Lolzteam and Telegram clients.
-- Job-level tests for tracker baselines, bump deduplication, poller cursors, bumper backoff, notifier pause/quiet hours, and rate limits.
-- End-to-end tests in `tests/e2e.rs`: the compiled `lolz-bot` binary runs against local scripted Telegram and Lolzteam HTTP servers, covering commands, callbacks, access control, background event delivery, graceful shutdown, and the `check` command.
+Runs `cargo fmt --check`, `clippy -D warnings`, offline unit/property/`mockito`/SQLite/doc tests, binary end-to-end tests (`tests/e2e.rs`), `cargo-machete`, `cargo-deny`, `shellcheck`, and `systemd-analyze verify`.
 
 ## Limitations
 
 - Single owner only (`ADMIN_ID` in a private chat).
-- New-thread alerts rely on polling, so threads created and deleted between polls are missed.
+- Polling-based: threads created and deleted between polls are missed.
+- Rich Messages and styled inline buttons require a Telegram client supporting Bot API 10.5.
 
 ## License
 
