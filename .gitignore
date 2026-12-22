@@ -6,3 +6,4 @@ target/
 local/
 *.db
 *.db-*
+AGENTS.md
