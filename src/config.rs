@@ -98,9 +98,11 @@ impl Config {
             Some(path) => {
                 dotenvy::from_path(path).map_err(|_| ConfigError::EnvFile)?;
             }
-            None => {
-                let _ = dotenvy::dotenv();
-            }
+            None => match dotenvy::dotenv() {
+                Ok(_) => {}
+                Err(error) if error.not_found() => {}
+                Err(_) => return Err(ConfigError::EnvFile),
+            },
         }
         let map: BTreeMap<String, String> = std::env::vars().collect();
         Self::from_map(&map)

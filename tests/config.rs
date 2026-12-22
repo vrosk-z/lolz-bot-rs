@@ -78,6 +78,23 @@ fn rejects_missing_and_invalid_values() {
 }
 
 #[test]
+fn missing_or_malformed_env_file_is_an_error() {
+    let missing = std::env::temp_dir().join("lolz-bot-missing-env-file");
+    assert!(matches!(
+        Config::load(Some(&missing)),
+        Err(ConfigError::EnvFile)
+    ));
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let malformed = dir.path().join("bad.env");
+    std::fs::write(&malformed, "ADMIN_ID\n").expect("write malformed env");
+    assert!(matches!(
+        Config::load(Some(&malformed)),
+        Err(ConfigError::EnvFile)
+    ));
+}
+
+#[test]
 fn custom_base_urls_are_trimmed() {
     let mut map = valid_map();
     map.insert(
