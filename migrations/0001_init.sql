@@ -17,6 +17,7 @@ CREATE TABLE tracked_forums (
     forum_id INTEGER PRIMARY KEY CHECK (forum_id > 0),
     title TEXT NOT NULL DEFAULT '',
     alert_mode TEXT NOT NULL DEFAULT 'off' CHECK (alert_mode IN ('off', 'above', 'all')),
+    alert_new INTEGER NOT NULL DEFAULT 0 CHECK (alert_new IN (0, 1)),
     added_at INTEGER NOT NULL
 );
 
@@ -27,7 +28,8 @@ CREATE TABLE bump_threads (
     last_bump_at INTEGER,
     next_available_at INTEGER,
     last_checked_at INTEGER,
-    last_error TEXT
+    last_error TEXT,
+    error_attempts INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE subscriptions (
