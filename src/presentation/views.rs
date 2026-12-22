@@ -7,7 +7,8 @@ use crate::domain::event::EventPayload;
 use crate::domain::settings::QuietHours;
 use crate::domain::subscription::WatchEvents;
 use crate::domain::text::{
-    format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape, truncate_chars,
+    format_duration_ru, guess_cooldown_label, html_attr_escape, html_escape, html_escape_limited,
+    truncate_chars,
 };
 use crate::domain::thread::ThreadInfo;
 use crate::storage::analytics::{RecentBump, TopBumper};
@@ -23,6 +24,9 @@ use super::time::{fmt_datetime_msk, fmt_hm_msk, fmt_short_msk};
 const QUOTE_EXPAND_CHARS: usize = 450;
 const QUOTE_EXPAND_LINES: usize = 8;
 const DIGEST_TEXT_CHARS: usize = 300;
+const TELEGRAM_TEXT_LIMIT_UTF16: usize = 4096;
+const TELEGRAM_SAFE_BUDGET_UTF16: usize = 3950;
+const DIGEST_MAX_SHOWN: usize = 5;
 
 /// Rendered message with an optional inline keyboard.
 #[derive(Clone, Debug)]
@@ -170,12 +174,37 @@ fn title_link(title: &str, url: &str) -> String {
     }
 }
 
-fn render_blockquote(text: &str) -> String {
-    let escaped = html_escape(text);
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+fn render_blockquote(text: &str, max_escaped_utf16: usize) -> String {
+    let escaped = html_escape_limited(text, max_escaped_utf16);
     if text.chars().count() > QUOTE_EXPAND_CHARS || text.lines().count() > QUOTE_EXPAND_LINES {
         format!("<blockquote expandable>{escaped}</blockquote>")
     } else {
         format!("<blockquote>{escaped}</blockquote>")
+    }
+}
+
+fn append_lines_within_limit(lines: &mut Vec<String>, extra: Vec<String>, omitted_label: &str) {
+    let mut used = utf16_len(&lines.join("\n"));
+    let reserve = utf16_len(omitted_label).saturating_add(4);
+    for (index, block) in extra.iter().enumerate() {
+        let block_units = utf16_len(block).saturating_add(1);
+        let remaining_after = extra.len().saturating_sub(index + 1);
+        let needed = if remaining_after > 0 {
+            block_units.saturating_add(reserve)
+        } else {
+            block_units
+        };
+        if used.saturating_add(needed) > TELEGRAM_TEXT_LIMIT_UTF16 {
+            let left = extra.len().saturating_sub(index);
+            lines.push(format!("{omitted_label}: {left}"));
+            return;
+        }
+        lines.push(block.clone());
+        used = used.saturating_add(block_units);
     }
 }
 
@@ -345,19 +374,36 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
                     ));
                     if !post.text.trim().is_empty() {
                         lines.push(String::new());
-                        lines.push(render_blockquote(&post.text));
+                        let used = utf16_len(&lines.join("\n"));
+                        let budget = TELEGRAM_SAFE_BUDGET_UTF16.saturating_sub(used + 50);
+                        lines.push(render_blockquote(&post.text, budget));
                     }
                 }
             } else {
-                lines.push(format!("Сообщений: <b>{}</b>", posts.len()));
+                if posts.len() > DIGEST_MAX_SHOWN {
+                    lines.push(format!(
+                        "Сообщений: <b>{}</b> (показаны последние {DIGEST_MAX_SHOWN})",
+                        posts.len()
+                    ));
+                } else {
+                    lines.push(format!("Сообщений: <b>{}</b>", posts.len()));
+                }
                 lines.push(String::new());
-                for post in posts.iter().rev().take(5) {
+                let header_units = utf16_len(&lines.join("\n"));
+                let shown = posts.len().clamp(1, DIGEST_MAX_SHOWN);
+                let per_post_budget = TELEGRAM_SAFE_BUDGET_UTF16
+                    .saturating_sub(header_units)
+                    .checked_div(shown)
+                    .unwrap_or(120)
+                    .saturating_sub(90)
+                    .max(60);
+                for post in posts.iter().rev().take(DIGEST_MAX_SHOWN) {
                     let text = truncate_chars(&post.text, DIGEST_TEXT_CHARS);
                     lines.push(format!(
                         "• <b>{}</b> (<code>{}</code>)\n{}",
                         html_escape(&post.username),
                         fmt_short_msk(Some(post.post_date)),
-                        render_blockquote(&text)
+                        render_blockquote(&text, per_post_budget)
                     ));
                 }
             }
@@ -386,7 +432,9 @@ pub fn render_event(payload: &EventPayload) -> RenderedView {
             ];
             if !text.trim().is_empty() {
                 lines.push(String::new());
-                lines.push(render_blockquote(text));
+                let used = utf16_len(&lines.join("\n"));
+                let budget = TELEGRAM_SAFE_BUDGET_UTF16.saturating_sub(used + 50);
+                lines.push(render_blockquote(text, budget));
             }
             RenderedView::with_keyboard(
                 lines.join("\n"),
@@ -570,9 +618,9 @@ pub fn render_top(
         ));
     }
     let mut rows_kb = Vec::new();
-    if !forums.is_empty() {
+    for chunk in forums.chunks(2) {
         rows_kb.push(
-            forums
+            chunk
                 .iter()
                 .map(|forum| {
                     let mark = if forum.forum_id == forum_id {
@@ -639,9 +687,9 @@ pub fn render_recent_bumps(
         ));
     }
     let mut rows_kb = Vec::new();
-    if !forums.is_empty() {
+    for chunk in forums.chunks(2) {
         rows_kb.push(
-            forums
+            chunk
                 .iter()
                 .map(|forum| {
                     let mark = if forum.forum_id == forum_id {
@@ -707,6 +755,7 @@ pub fn render_forums(forums: &[TrackedForum]) -> RenderedView {
         lines.push("Разделы не добавлены: <code>/forums add &lt;id&gt;</code>".to_owned());
     }
     let mut rows = Vec::new();
+    let mut extra_blocks = Vec::new();
     for forum in forums {
         let mode = forum
             .mode()
@@ -722,9 +771,8 @@ pub fn render_forums(forums: &[TrackedForum]) -> RenderedView {
         } else {
             forum.title.clone()
         };
-        lines.push(String::new());
-        lines.push(format!(
-            "<b>{}</b> (<code>{}</code>)\nБампы: <b>{mode}</b> · новые темы: <b>{new_label}</b>",
+        extra_blocks.push(format!(
+            "\n<b>{}</b> (<code>{}</code>)\nБампы: <b>{mode}</b> · новые темы: <b>{new_label}</b>",
             html_escape(&title),
             forum.forum_id
         ));
@@ -737,12 +785,13 @@ pub fn render_forums(forums: &[TrackedForum]) -> RenderedView {
                 format!("Новые {}: {new_label}", forum.forum_id),
                 Callback::ToggleForumNew(forum.forum_id).encode(),
             ),
-            callback_button(
-                format!("Убрать {}", forum.forum_id),
-                Callback::RemoveForum(forum.forum_id).encode(),
-            ),
         ]);
+        rows.push(vec![callback_button(
+            format!("Убрать раздел {}", forum.forum_id),
+            Callback::RemoveForum(forum.forum_id).encode(),
+        )]);
     }
+    append_lines_within_limit(&mut lines, extra_blocks, "\nИ ещё разделов");
     lines.push(String::new());
     lines.push(
         "Добавить раздел: <code>/forums add &lt;id&gt;</code>\n\

@@ -428,4 +428,46 @@ fn reply_digest_stays_within_telegram_message_limit() {
         "reply digest too long: {}",
         view.text.chars().count()
     );
+    assert!(view.text.contains("показаны последние 5"));
+}
+
+#[test]
+fn escaped_html_heavy_events_stay_within_telegram_limit() {
+    let payload = EventPayload::NewThread {
+        thread_id: 99,
+        title: "A & B <C>".to_owned(),
+        view_url: "https://lolz.team/threads/99/".to_owned(),
+        forum_id: 910,
+        forum_title: "Forum".to_owned(),
+        user_id: 1,
+        username: "user".to_owned(),
+        created_at: 1_700_000_000,
+        text: "<&>".repeat(1_000),
+    };
+    let view = render_event(&payload);
+    assert!(
+        view.text.encode_utf16().count() <= 4096,
+        "escaped new_thread too long: {}",
+        view.text.encode_utf16().count()
+    );
+    assert!(view.text.contains("…"));
+
+    let single = EventPayload::NewReplies {
+        thread_id: 5,
+        title: "T".to_owned(),
+        view_url: "https://lolz.team/threads/5/".to_owned(),
+        posts: vec![ReplyPreview {
+            post_id: 1,
+            user_id: 1,
+            username: "user".to_owned(),
+            post_date: 1_700_000_000,
+            text: "<&>".repeat(500),
+        }],
+    };
+    let single_view = render_event(&single);
+    assert!(
+        single_view.text.encode_utf16().count() <= 4096,
+        "escaped single reply too long: {}",
+        single_view.text.encode_utf16().count()
+    );
 }

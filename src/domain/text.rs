@@ -15,6 +15,41 @@ pub fn html_escape(raw: &str) -> String {
     escaped
 }
 
+/// Escape text for Telegram HTML parse mode without exceeding `max_utf16` code units.
+///
+/// Escaping is performed per character before counting so entities such as `&lt;`
+/// never push a message past Telegram's 4096 UTF-16 unit limit.
+#[must_use]
+pub fn html_escape_limited(raw: &str, max_utf16: usize) -> String {
+    if max_utf16 == 0 {
+        return String::new();
+    }
+    let full = html_escape(raw);
+    if full.encode_utf16().count() <= max_utf16 {
+        return full;
+    }
+    let budget = max_utf16.saturating_sub(1);
+    let mut out = String::with_capacity(budget.min(full.len()));
+    let mut used = 0usize;
+    for ch in raw.chars() {
+        let mut buf = [0u8; 4];
+        let piece = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            other => other.encode_utf8(&mut buf),
+        };
+        let piece_units = piece.encode_utf16().count();
+        if used.saturating_add(piece_units) > budget {
+            break;
+        }
+        out.push_str(piece);
+        used = used.saturating_add(piece_units);
+    }
+    out.push('…');
+    out
+}
+
 /// Escape a value placed inside a double-quoted HTML attribute.
 #[must_use]
 pub fn html_attr_escape(raw: &str) -> String {
