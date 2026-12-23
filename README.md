@@ -2,7 +2,7 @@
 
 Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, single process, one SQLite file. Uses Telegram Bot API 10.5 Rich Messages (tables, collapsible quotes, colored buttons) with RU/EN switching.
 
-![lolz-bot-rs overview](docs/screenshots/overview-en-dark.png)
+![lolz-bot-rs overview](docs/media/overview-en-dark.png)
 
 ## Features
 
