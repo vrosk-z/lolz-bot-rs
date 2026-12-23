@@ -22,10 +22,19 @@ for arg in "$@"; do
     esac
 done
 
-if ! command -v -- cargo >/dev/null 2>&1; then
-    printf 'verify-local: missing required command: cargo\n' >&2
-    exit 1
-fi
+require_tool() {
+    local tool="$1"
+    if ! command -v -- "$tool" >/dev/null 2>&1; then
+        printf 'verify-local: missing required command: %s\n' "$tool" >&2
+        exit 1
+    fi
+}
+
+require_tool cargo
+require_tool cargo-machete
+require_tool cargo-deny
+require_tool shellcheck
+require_tool systemd-analyze
 
 printf 'verify-local: format\n'
 cargo fmt --check
@@ -46,52 +55,17 @@ if (( WITH_RELEASE )); then
     cargo build --workspace --locked --release
 fi
 
-if command -v cargo-machete >/dev/null 2>&1; then
-    printf 'verify-local: unused dependencies\n'
-    cargo machete
-else
-    printf 'verify-local: cargo-machete not installed, skipped\n' >&2
-fi
+printf 'verify-local: unused dependencies\n'
+cargo machete
 
-if command -v cargo-deny >/dev/null 2>&1; then
-    printf 'verify-local: dependency policy\n'
-    cargo deny check
-else
-    printf 'verify-local: cargo-deny not installed, skipped\n' >&2
-fi
+printf 'verify-local: dependency policy\n'
+cargo deny check
 
 printf 'verify-local: shell syntax and lint\n'
 bash -n scripts/*.sh
-if command -v shellcheck >/dev/null 2>&1; then
-    shellcheck -x scripts/*.sh
-else
-    printf 'verify-local: shellcheck not installed, skipped\n' >&2
-fi
+shellcheck -x scripts/*.sh
 
-if command -v systemd-analyze >/dev/null 2>&1; then
-    printf 'verify-local: systemd unit\n'
-    verify_dir="$(mktemp -d)"
-    cleanup() {
-        rm -rf -- "$verify_dir"
-    }
-    trap cleanup EXIT
-    awk '
-        /^ExecStart(Pre|Stop)?=/ {
-            skip = ($0 ~ /\\$/)
-            if ($0 ~ /^ExecStart=/) print "ExecStart=/bin/true"
-            next
-        }
-        skip {
-            skip = ($0 ~ /\\$/)
-            next
-        }
-        /^ExecStop=/ { next }
-        /^EnvironmentFile=/ { next }
-        { print }
-    ' deploy/lolz-bot.service > "$verify_dir/lolz-bot.service"
-    systemd-analyze verify "$verify_dir/lolz-bot.service"
-else
-    printf 'verify-local: systemd-analyze not installed, skipped\n' >&2
-fi
+printf 'verify-local: systemd unit\n'
+./scripts/verify-systemd-unit.sh
 
 printf 'verify-local: ok\n'

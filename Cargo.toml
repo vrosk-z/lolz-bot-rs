@@ -5,6 +5,7 @@ edition = "2021"
 rust-version = "1.100"
 description = "Self-hosted Telegram bot for Lolzteam thread bumping, subscriptions, and bump analytics"
 license = "MIT"
+repository = "https://github.com/vrosk-z/lolz-bot-rs"
 publish = false
 
 [lib]

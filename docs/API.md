@@ -31,10 +31,14 @@ The bot needs `read` for GET endpoints and `post` for `POST /threads/{id}/bump`.
 - The bump response has no position field. After a successful bump the bumper
   reloads the forum listing (up to the first five pages) to resolve the thread's
   new position and cache it; if the lookup fails or the thread is absent, the
-  notification reports the position as unknown instead of reusing the stale cache.
+  notification reports the position as unknown and the cached position is cleared.
 - `message_plain_text` may contain literal `[IMG]` placeholders; snippets drop them.
-- Jobs space their own requests (250 ms between paginated or per-thread calls).
-  On HTTP 429 the bumper stores `Retry-After` as its next check or retry delay, the
-  poller defers the remaining due subscriptions, and the tracker stops the current
-  forum cycle and waits for the next interval. The notifier honors Telegram
-  `retry_after` on delivery.
+- All Lolz API requests share one client-side rate limiter: GET slots are spaced
+  200 ms and non-GET slots 2 s. A response with `x-ratelimit-remaining: 0` pushes
+  the corresponding queue to `x-ratelimit-reset`, and requests already sleeping
+  re-check the slot before sending.
+- On HTTP 429 the bumper stores `Retry-After` as its next check or retry delay
+  (clamped to 1..3600 s), the poller defers the remaining due subscriptions, and
+  the tracker stops the current forum cycle and waits for the next interval. The
+  notifier honors Telegram's full `retry_after` delay and applies it as a global
+  delivery backoff.

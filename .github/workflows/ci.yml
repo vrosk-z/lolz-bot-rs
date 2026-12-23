@@ -15,5 +15,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo test --workspace --doc --locked
+      - run: cargo install cargo-machete --locked
+      - run: cargo machete
       - run: bash -n scripts/*.sh && shellcheck -x scripts/*.sh
+      - run: ./scripts/verify-systemd-unit.sh
       - uses: EmbarkStudios/cargo-deny-action@v2

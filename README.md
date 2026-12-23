@@ -8,10 +8,10 @@ Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, s
 
 - **Auto-bump**: reads `bump.next_available_time` from `GET /threads/{id}` and calls `POST /threads/{id}/bump` only when `bump.can == true`. After a bump it resolves the new listing position, so notifications show `#current ← #previous` (or `#current`).
 - **Thread subscriptions**: `/watch <url|id> [all|replies|bumps]` starts from the current thread state without replaying history.
-- **Forum tracker and analytics**: `/forums add <id>` logs bumps and tracks positions (`/top`, `/bumps`). First poll per forum is a silent baseline.
-- **Competitor and new-thread alerts**: `/forums alert <id> off|above|all` for bumps; `/forums new <id> on|off` for new open threads created within 24h. Widening `track_pages` baselines newly included pages silently.
-- **Transactional outbox**: state updates and events commit together in `BEGIN IMMEDIATE` transactions with dedup keys, quiet hours in the configured UTC offset, global pause, HTTP 429 retry delays, and daily pruning (30d outbox/cache, 90d bump history).
-- **UI and i18n**: tables for panels and analytics, `<details>` for long posts and reply digests, colored buttons (`primary`, `success`, `danger`), first-run RU/EN picker on `/start`, token rotation guide in `/settings` (token stays in `.env` only), and localized Telegram command menus.
+- **Forum tracker and analytics**: `/forums add <id>` logs bumps and tracks positions (`/top`, `/bumps`). First poll per forum is a silent baseline, including empty forums. Widening `track_pages` baselines newly included pages silently while new threads on already-tracked pages still alert.
+- **Competitor and new-thread alerts**: `/forums alert <id> off|above|all` for bumps; `/forums new <id> on|off` for new open threads created within 24h.
+- **Transactional outbox**: state updates and events commit together in `BEGIN IMMEDIATE` transactions with dedup keys, quiet hours and timestamps in the configured UTC offset, global pause, HTTP 429 retry delays, and daily pruning (30d outbox/cache, 90d bump history).
+- **UI and i18n**: tables for panels and analytics, `<blockquote expandable>` for long posts and `<details>` for reply digests, colored buttons (`primary`, `success`, `danger`), first-run RU/EN picker on `/start` followed by a short token memo, button-driven navigation with confirmations for destructive actions, UTC timezone and quiet-hours controls plus the token rotation guide in Settings (token stays in `.env` only), localized Telegram command menus, and a `Команды` / `Commands` reference tab.
 
 Access is restricted to `ADMIN_ID` in a private chat. The Lolzteam token requires `read` and `post` scopes ([account/api](https://lolz.live/account/api)).
 
@@ -24,7 +24,7 @@ Access is restricted to `ADMIN_ID` in a private chat. The Lolzteam token require
 | `src/telegram/` | Bot API 10.5 client (`frankenstein`), Rich Messages, styled inline keyboard helpers, sanitized errors. |
 | `src/storage/` | SQLite (`WAL`, `synchronous = FULL`, `foreign_keys = ON`, single connection), migrations, outbox, pruning. |
 | `src/jobs/` | Background loops: tracker, poller, bumper, notifier. |
-| `src/presentation/` | Pure Rich HTML view renderers (RU/EN) and timezone-aware time formatting. |
+| `src/presentation/` | Pure Rich HTML view renderers (RU/EN) and configured-offset time formatting. |
 | `src/bot/` | Slash command parser and update router. |
 | `src/app.rs` | Composition root, task supervision, graceful shutdown, `check` command. |
 
@@ -63,7 +63,7 @@ Standard `HTTP_PROXY` and `HTTPS_PROXY` variables are honored.
 
 | Command | Action |
 | --- | --- |
-| `/menu` | Main panel with positions, quick toggles, and language switch. |
+| `/menu` | Main panel with section buttons, pause/resume, status, and refresh. |
 | `/thread <url\|id>` | Thread card with watch and bump actions. |
 | `/watch <url\|id> [all\|replies\|bumps]` | Subscribe from current state. |
 | `/unwatch <url\|id>` | Remove a subscription. |
@@ -73,7 +73,7 @@ Standard `HTTP_PROXY` and `HTTPS_PROXY` variables are honored.
 | `/top [forum_id]`, `/bumps [forum_id]` | 7-day bumper ranking and recent bumps. |
 | `/settings [set <key> <value>]` | Show or update runtime settings. |
 | `/lang [ru\|en]` | Switch or toggle interface language. |
-| `/status` | Job timestamps, counters, queue size, and last errors. |
+| `/status` | Job timestamps, counters, queue size, last errors, and delivery status. |
 | `/pause`, `/resume` | Pause or resume notifications. |
 
 Thread references accept numeric IDs or `lolz.team`, `lolz.live`, and `lolz.guru` thread URLs.
@@ -83,7 +83,7 @@ Thread references accept numeric IDs or `lolz.team`, `lolz.live`, and `lolz.guru
 Prebuilt Linux binary from [GitHub Releases](https://github.com/vrosk-z/lolz-bot-rs/releases) (`ubuntu-22.04`, glibc 2.35):
 
 ```sh
-VER=v0.1.0   # replace with the release tag
+VER=vX.Y.Z   # replace with the latest release tag
 BASE="https://github.com/vrosk-z/lolz-bot-rs/releases/download/${VER}"
 curl -fsSLO "${BASE}/lolz-bot-${VER}-x86_64-unknown-linux-gnu.tar.gz"
 curl -fsSLO "${BASE}/SHA256SUMS"
@@ -121,6 +121,7 @@ install -d -m 0700 /etc/lolz-bot
 cp .env.example /etc/lolz-bot/lolz-bot.env && chmod 600 /etc/lolz-bot/lolz-bot.env
 # set ADMIN_ID, TG_BOT_TOKEN, LOLZ_API_TOKEN in /etc/lolz-bot/lolz-bot.env
 podman run --rm --network=host --env-file /etc/lolz-bot/lolz-bot.env \
+  -e DB_PATH=/data/lolz-bot.db \
   -v /var/lib/lolz-bot:/data:Z localhost/lolz-bot:local check
 install -m 0644 deploy/lolz-bot.service /etc/systemd/system/lolz-bot.service
 systemctl daemon-reload && systemctl enable --now lolz-bot.service
@@ -134,7 +135,7 @@ The unit runs read-only with `--cap-drop=ALL`, `--security-opt=no-new-privileges
 ./scripts/verify-local.sh
 ```
 
-Runs `cargo fmt --check`, `clippy -D warnings`, offline unit/property/`mockito`/SQLite/doc tests, binary end-to-end tests (`tests/e2e.rs`), `cargo-machete`, `cargo-deny`, `shellcheck`, and `systemd-analyze verify`.
+Requires `cargo-machete`, `cargo-deny`, `shellcheck`, and `systemd-analyze`. Runs `cargo fmt --check`, `clippy -D warnings`, offline unit/property/`mockito`/SQLite/doc tests, binary end-to-end tests (`tests/e2e.rs`), `cargo-machete`, `cargo-deny`, `shellcheck`, and `systemd-analyze verify`; a missing required tool fails the gate.
 
 ## Limitations
 

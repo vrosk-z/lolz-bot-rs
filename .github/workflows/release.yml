@@ -33,6 +33,7 @@ jobs:
           install -m 0644 .env.example LICENSE README.md "dist/${name}/"
           install -m 0644 deploy/lolz-bot.service "dist/${name}/deploy/"
           install -m 0644 docs/API.md "dist/${name}/docs/"
+          install -D -m 0644 docs/screenshots/overview-en-dark.png "dist/${name}/docs/screenshots/overview-en-dark.png"
           tar -C dist -czf "dist/${name}.tar.gz" "${name}"
           cd dist
           sha256sum "${name}.tar.gz" > SHA256SUMS
