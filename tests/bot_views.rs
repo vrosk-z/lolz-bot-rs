@@ -5,7 +5,8 @@ use lolz_bot::domain::i18n::Lang;
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::thread::ThreadInfo;
 use lolz_bot::presentation::views::{
-    render_bump_confirm, render_bump_list, render_event, render_forums, render_help, render_menu,
+    render_bump_add_prompt, render_bump_confirm, render_bump_hub, render_bump_thread_detail,
+    render_bump_threads_list, render_event, render_forums, render_help, render_menu,
     render_onboarding, render_positions, render_recent_bumps, render_remove_bump_confirm,
     render_remove_forum_confirm, render_settings, render_status, render_subscriptions,
     render_thread_card, render_token_help, render_token_memo, render_top, render_unwatch_confirm,
@@ -264,6 +265,7 @@ fn sample_menu(lang: Lang, paused: bool) -> MenuData {
             view_url: "https://lolz.team/threads/10/".to_owned(),
             forum_id: 1039,
             pos: Some(3),
+            enabled: true,
             last_bump_at: Some(1_700_000_000),
             next_available_at: Some(1_700_064_000),
             last_error: None,
@@ -359,7 +361,7 @@ fn destructive_actions_render_confirmation_with_cancel() {
     assert_eq!(kb.inline_keyboard[0][0].style, Some(ButtonStyle::Danger));
     assert_eq!(
         kb.inline_keyboard[0][1].callback_data.as_deref(),
-        Some("bumps_my")
+        Some("bthreads")
     );
 
     let forum_confirm = render_remove_forum_confirm(None, 1039, Lang::En);
@@ -446,9 +448,23 @@ fn renders_lists_status_and_styled_actions() {
             updated_at: 1,
         }),
     )];
-    assert!(render_bump_list(&bumps, 100, Lang::En)
+    assert!(render_bump_thread_detail(&bumps[0], 100, Lang::En)
         .text
         .contains("checking"));
+    assert!(render_bump_threads_list(&bumps, Lang::En)
+        .text
+        .contains("Auto-bump threads"));
+    assert!(render_bump_hub(&bumps, 100, Lang::En)
+        .text
+        .contains("<b>1</b>"));
+    let prompt = render_bump_add_prompt(Lang::Ru);
+    assert!(prompt.text.contains("Отправьте ссылку или ID темы"));
+    assert_eq!(
+        prompt.keyboard.expect("kb").inline_keyboard[0][0]
+            .callback_data
+            .as_deref(),
+        Some("dlgcancel")
+    );
 
     let status = render_status(&StatusData {
         settings: RuntimeSettings {

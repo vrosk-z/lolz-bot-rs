@@ -66,6 +66,16 @@ impl Database {
         Ok(result.rows_affected() > 0)
     }
 
+    /// Enable or disable an auto-bump thread.
+    pub async fn set_bump_enabled(&self, thread_id: i64, enabled: bool) -> StorageResult<bool> {
+        let result = sqlx::query("UPDATE bump_threads SET enabled = ? WHERE thread_id = ?")
+            .bind(i64::from(enabled))
+            .bind(thread_id)
+            .execute(self.pool())
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Store the result of a bump-state check and update the consecutive error count.
     pub async fn update_bump_check(
         &self,

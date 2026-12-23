@@ -388,3 +388,75 @@ async fn e2e_onboarding_selects_language_then_memo_then_menu() {
     );
     db.close().await;
 }
+
+#[tokio::test]
+async fn e2e_auto_bump_add_via_button_dialogue() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db_path = dir.path().join("bump_add.db");
+    let telegram = FakeTelegram::start();
+    telegram.push_update(callback_update(1, ADMIN_ID, ADMIN_ID, "badd"));
+    telegram.push_update(message_update(
+        2,
+        ADMIN_ID,
+        ADMIN_ID,
+        "https://lolz.team/threads/1001/",
+    ));
+    let lolz = TestServer::start(Arc::new(|request| {
+        let path = request.path.split('?').next().unwrap_or_default();
+        if request.method == "GET" && path == "/threads/1001" {
+            return respond(json!({
+                "thread": thread_json(1001, "Thread 1001", 1000, 60, true)
+            }));
+        }
+        HttpResponse::json(404, r#"{"errors":["not found"]}"#)
+    }));
+    let env_path = write_env_file(dir.path(), &telegram.base_url(), &lolz.base_url(), &db_path);
+    let (child, log_path) = spawn_bot(dir.path(), &env_path, "serve");
+    let ready = wait_until(Duration::from_secs(10), || {
+        let edits = telegram
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/editMessageText"))
+            .count();
+        edits >= 1 && !telegram.sent_texts().is_empty()
+    });
+    let status = stop_bot(child, &log_path);
+    assert!(
+        ready,
+        "auto-bump dialogue did not finish; sends={:?}, log:\n{}",
+        telegram.sent_texts(),
+        read_log(&log_path)
+    );
+    assert!(
+        status.success(),
+        "bot exited with {status}; log:\n{}",
+        read_log(&log_path)
+    );
+
+    let edits: Vec<Value> = telegram
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/editMessageText"))
+        .map(|request| request.json())
+        .collect();
+    let prompt = edits[0]
+        .get("rich_message")
+        .and_then(|rich| rich.get("html"))
+        .and_then(Value::as_str)
+        .expect("prompt html");
+    assert!(prompt.contains("Отправьте ссылку или ID темы"));
+
+    let sends = telegram.sent_texts();
+    assert!(
+        sends.iter().any(|text| text.contains("Thread 1001")),
+        "detail card missing: {sends:?}"
+    );
+    let db = Database::connect(&db_path).await.expect("reopen db");
+    assert!(db.get_bump_thread(1001).await.expect("bump row").is_some());
+    assert!(db
+        .get_state(lolz_bot::storage::state::STATE_DIALOGUE)
+        .await
+        .expect("dialogue state")
+        .is_none());
+    db.close().await;
+}

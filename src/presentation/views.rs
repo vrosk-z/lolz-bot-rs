@@ -72,6 +72,8 @@ pub struct BumpThreadView {
     pub forum_id: i64,
     /// Listing position.
     pub pos: Option<i64>,
+    /// Whether auto-bump is enabled for the thread.
+    pub enabled: bool,
     /// Last bump timestamp.
     pub last_bump_at: Option<i64>,
     /// Next bump availability timestamp.
@@ -92,6 +94,7 @@ impl BumpThreadView {
                 .unwrap_or_default(),
             forum_id: record.map(|value| value.forum_id).unwrap_or(0),
             pos: record.and_then(|value| value.pos),
+            enabled: row.enabled != 0,
             last_bump_at: row.last_bump_at,
             next_available_at: row.next_available_at,
             last_error: row.last_error.clone(),
@@ -527,7 +530,7 @@ pub fn render_menu(data: &MenuData, now: i64) -> RenderedView {
     ];
     if data.bump_threads.is_empty() {
         parts.push(format!(
-            "<p>{}: <code>/bump add &lt;url|id&gt;</code></p>",
+            "<p>{}</p>",
             lang.pick("Автобамп не настроен", "Auto-bump not configured")
         ));
     } else {
@@ -1061,49 +1064,190 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
     RenderedView::with_keyboard(html, keyboard(kb))
 }
 
-/// Auto-bump threads list view.
+/// Auto-bump section hub.
 #[must_use]
-pub fn render_bump_list(threads: &[BumpThreadView], now: i64, lang: Lang) -> RenderedView {
+pub fn render_bump_hub(threads: &[BumpThreadView], now: i64, lang: Lang) -> RenderedView {
+    let total = threads.len();
+    let enabled = threads.iter().filter(|view| view.enabled).count();
+    let disabled = total.saturating_sub(enabled);
     let mut html = format!("<h3>{}</h3>", lang.pick("Автобамп", "Auto-bump"));
+    html.push_str(&format!(
+        "<p>{}: <b>{total}</b> · {}: <b>{enabled}</b> · {}: <b>{disabled}</b></p>",
+        lang.pick("Тем", "Threads"),
+        lang.pick("включено", "enabled"),
+        lang.pick("выключено", "disabled")
+    ));
+    let next = threads
+        .iter()
+        .filter(|view| view.enabled)
+        .filter_map(|view| view.next_available_at)
+        .filter(|at| *at > now)
+        .min();
+    if let Some(next) = next {
+        html.push_str(&format!(
+            "<p>{}: <code>{}</code></p>",
+            lang.pick("Ближайший бамп", "Next bump"),
+            fmt_datetime(Some(next))
+        ));
+    }
+    let kb = vec![
+        vec![
+            primary_callback_button(
+                format!("{} ({total})", lang.pick("Список тем", "Thread list")),
+                Callback::BumpThreads.encode(),
+            ),
+            callback_button(
+                lang.pick("Добавить тему", "Add thread"),
+                Callback::BumpAddStart.encode(),
+            ),
+        ],
+        vec![menu_btn(lang)],
+    ];
+    RenderedView::with_keyboard(html, keyboard(kb))
+}
+
+/// Auto-bump thread picker.
+#[must_use]
+pub fn render_bump_threads_list(threads: &[BumpThreadView], lang: Lang) -> RenderedView {
+    let mut html = format!(
+        "<h3>{}</h3>",
+        lang.pick("Список тем автобампа", "Auto-bump threads")
+    );
     let mut rows = Vec::new();
     if threads.is_empty() {
         html.push_str(&format!(
-            "<p>{}: <code>/bump add &lt;url|id&gt;</code></p>",
-            lang.pick("Темы не добавлены", "No threads added")
+            "<p>{}</p>",
+            lang.pick("Тем пока нет.", "No threads yet.")
         ));
     } else {
-        let table_rows = threads
-            .iter()
-            .map(|view| {
-                let heading = if view.title.is_empty() {
-                    format!("<code>{}</code>", view.thread_id)
-                } else {
-                    title_link(&truncate_chars(&view.title, 42), &view.view_url)
-                };
-                rows.push(vec![danger_callback_button(
-                    format!("{} {}", lang.pick("Убрать", "Remove"), view.thread_id),
-                    Callback::RemoveBumpThread(view.thread_id).encode(),
-                )]);
-                format!(
-                    "<tr><td>{heading}</td><td><code>{}</code></td><td>{}</td></tr>",
-                    view.thread_id,
-                    format_cooldown(view, now, lang)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("");
-        html.push_str(&format!(
-            "<table><thead><tr><th>{}</th><th>ID</th><th>{}</th></tr></thead><tbody>{table_rows}</tbody></table>",
-            lang.pick("Тема", "Thread"),
+        for view in threads {
+            let mut label = if view.title.trim().is_empty() {
+                format!("{} {}", lang.pick("Тема", "Thread"), view.thread_id)
+            } else {
+                truncate_chars(view.title.trim(), 38)
+            };
+            if let Some(pos) = view.pos {
+                label.push_str(&format!(" · #{pos}"));
+            }
+            if !view.enabled {
+                label.push_str(&format!(" · {}", lang.pick("выкл", "off")));
+            }
+            let data = Callback::BumpThread(view.thread_id).encode();
+            let button = if view.enabled {
+                primary_callback_button(label, data)
+            } else {
+                callback_button(label, data)
+            };
+            rows.push(vec![button]);
+        }
+    }
+    rows.push(vec![
+        callback_button(
+            lang.pick("Добавить тему", "Add thread"),
+            Callback::BumpAddStart.encode(),
+        ),
+        callback_button(lang.pick("Назад", "Back"), Callback::BumpList.encode()),
+    ]);
+    rows.push(vec![menu_btn(lang)]);
+    RenderedView::with_keyboard(html, keyboard(rows))
+}
+
+/// One auto-bump thread card with controls.
+#[must_use]
+pub fn render_bump_thread_detail(view: &BumpThreadView, now: i64, lang: Lang) -> RenderedView {
+    let heading = if view.title.trim().is_empty() {
+        format!("{} {}", lang.pick("Тема", "Thread"), view.thread_id)
+    } else {
+        title_link(&truncate_chars(view.title.trim(), 80), &view.view_url)
+    };
+    let status = if view.enabled {
+        lang.pick("включён", "enabled")
+    } else {
+        lang.pick("выключен", "disabled")
+    };
+    let mut rows = vec![
+        ("ID", format!("<code>{}</code>", view.thread_id)),
+        (lang.pick("Статус", "Status"), format!("<b>{status}</b>")),
+        (
+            lang.pick("Позиция", "Position"),
+            format!("<b>{}</b>", format_position(view.pos, lang)),
+        ),
+        (
+            lang.pick("Последний бамп", "Last bump"),
+            format!("<code>{}</code>", fmt_datetime(view.last_bump_at)),
+        ),
+        (
             lang.pick("Следующий бамп", "Next bump"),
+            format_cooldown(view, now, lang),
+        ),
+    ];
+    if let Some(error) = view
+        .last_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        rows.push((
+            lang.pick("Ошибка", "Error"),
+            format!("<code>{}</code>", html_escape(error)),
         ));
     }
-    html.push_str("<p><code>/bump add|remove|now &lt;url|id&gt;</code></p>");
-    rows.push(vec![
-        refresh_btn(Callback::BumpList.encode(), lang),
-        menu_btn(lang),
+    let mut kb = Vec::new();
+    if !view.view_url.trim().is_empty() {
+        kb.push(vec![open_thread_btn(view.view_url.clone(), lang)]);
+    }
+    let due = view.enabled && view.next_available_at.is_none_or(|at| at <= now);
+    let mut actions = Vec::new();
+    if due {
+        actions.push(primary_callback_button(
+            lang.pick("Бампнуть сейчас", "Bump now"),
+            Callback::BumpConfirm(view.thread_id).encode(),
+        ));
+    }
+    if view.enabled {
+        actions.push(callback_button(
+            lang.pick("Выключить", "Disable"),
+            Callback::ToggleBumpEnabled(view.thread_id).encode(),
+        ));
+    } else {
+        actions.push(success_callback_button(
+            lang.pick("Включить", "Enable"),
+            Callback::ToggleBumpEnabled(view.thread_id).encode(),
+        ));
+    }
+    kb.push(actions);
+    kb.push(vec![
+        danger_callback_button(
+            lang.pick("Удалить", "Delete"),
+            Callback::RemoveBumpThread(view.thread_id).encode(),
+        ),
+        callback_button(lang.pick("Назад", "Back"), Callback::BumpThreads.encode()),
     ]);
-    RenderedView::with_keyboard(html, keyboard(rows))
+    kb.push(vec![menu_btn(lang)]);
+    let html = format!("<h3>{heading}</h3>{}", kv_table(&rows));
+    RenderedView::with_keyboard(html, keyboard(kb))
+}
+
+/// Prompt asking for a thread reference to add to auto-bump.
+#[must_use]
+pub fn render_bump_add_prompt(lang: Lang) -> RenderedView {
+    let html = format!(
+        "<h3>{}</h3><p>{}</p><p>{}</p>",
+        lang.pick("Добавить тему в автобамп", "Add thread to auto-bump"),
+        lang.pick(
+            "Отправьте ссылку или ID темы одним сообщением.",
+            "Send the thread URL or ID in one message."
+        ),
+        lang.pick(
+            "Например: <code>https://lolz.team/threads/1001/</code>",
+            "Example: <code>https://lolz.team/threads/1001/</code>"
+        )
+    );
+    let kb = vec![vec![callback_button(
+        lang.pick("Отмена", "Cancel"),
+        Callback::CancelDialogue.encode(),
+    )]];
+    RenderedView::with_keyboard(html, keyboard(kb))
 }
 
 /// Confirmation view for destructive actions.
@@ -1178,7 +1322,7 @@ pub fn render_remove_bump_confirm(title: Option<&str>, thread_id: i64, lang: Lan
     render_confirm(
         question,
         Callback::ConfirmRemoveBumpThread(thread_id),
-        Callback::BumpList,
+        Callback::BumpThreads,
         lang,
     )
 }

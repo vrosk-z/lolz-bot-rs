@@ -47,8 +47,18 @@ pub enum Callback {
     OnboardingDone,
     /// Show instructions for updating the Lolzteam API token in `.env`.
     TokenHelp,
-    /// Show bump threads.
+    /// Show the auto-bump hub.
     BumpList,
+    /// Show the auto-bump thread picker.
+    BumpThreads,
+    /// Open one auto-bump thread.
+    BumpThread(i64),
+    /// Enable or disable one auto-bump thread.
+    ToggleBumpEnabled(i64),
+    /// Ask for a thread reference to add to auto-bump.
+    BumpAddStart,
+    /// Cancel the active interactive dialogue.
+    CancelDialogue,
     /// Ask for confirmation before bumping a thread now.
     BumpConfirm(i64),
     /// Execute a manual bump.
@@ -83,6 +93,11 @@ impl Callback {
             Self::OnboardingDone => "onboard:ok".to_owned(),
             Self::TokenHelp => "tokhelp".to_owned(),
             Self::BumpList => "bumps_my".to_owned(),
+            Self::BumpThreads => "bthreads".to_owned(),
+            Self::BumpThread(thread_id) => format!("bthread:{thread_id}"),
+            Self::ToggleBumpEnabled(thread_id) => format!("benable:{thread_id}"),
+            Self::BumpAddStart => "badd".to_owned(),
+            Self::CancelDialogue => "dlgcancel".to_owned(),
             Self::BumpConfirm(thread_id) => format!("bnow:{thread_id}"),
             Self::BumpNow(thread_id) => format!("byes:{thread_id}"),
             Self::RemoveBumpThread(thread_id) => format!("bdel:{thread_id}"),
@@ -128,6 +143,11 @@ impl Callback {
             "onboard" if arg == Some("ok") => Self::OnboardingDone,
             "tokhelp" if arg.is_none() => Self::TokenHelp,
             "bumps_my" if arg.is_none() => Self::BumpList,
+            "bthreads" if arg.is_none() => Self::BumpThreads,
+            "bthread" => Self::BumpThread(parse_id(arg)?),
+            "benable" => Self::ToggleBumpEnabled(parse_id(arg)?),
+            "badd" if arg.is_none() => Self::BumpAddStart,
+            "dlgcancel" if arg.is_none() => Self::CancelDialogue,
             "bnow" => Self::BumpConfirm(parse_id(arg)?),
             "byes" => Self::BumpNow(parse_id(arg)?),
             "bdel" => Self::RemoveBumpThread(parse_id(arg)?),

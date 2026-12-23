@@ -76,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..25, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..30, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
             1 => Callback::Positions,
@@ -102,7 +102,12 @@ proptest! {
             21 => Callback::OnboardingDone,
             22 => Callback::ConfirmRemoveForum(id),
             23 => Callback::ConfirmRemoveBumpThread(id),
-            _ => Callback::ConfirmRemoveSubscription(id),
+            24 => Callback::ConfirmRemoveSubscription(id),
+            25 => Callback::BumpThreads,
+            26 => Callback::BumpThread(id),
+            27 => Callback::ToggleBumpEnabled(id),
+            28 => Callback::BumpAddStart,
+            _ => Callback::CancelDialogue,
         };
         let encoded = callback.encode();
         prop_assert!(encoded.len() <= 64);

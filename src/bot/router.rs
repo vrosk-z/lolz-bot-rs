@@ -20,21 +20,23 @@ use crate::domain::thread_ref::{parse_thread_ref, ThreadRefError};
 use crate::jobs::bumper::{manual_bump, ManualBumpOutcome};
 use crate::presentation::time::fmt_datetime;
 use crate::presentation::views::{
-    render_bump_confirm, render_bump_list, render_forums, render_help, render_menu,
-    render_onboarding, render_positions, render_recent_bumps, render_remove_bump_confirm,
-    render_remove_forum_confirm, render_settings, render_status, render_subscriptions,
-    render_thread_card, render_token_help, render_token_memo, render_top, render_unwatch_confirm,
-    BumpThreadView, MenuData, RenderedView, StatusData, SubscriptionView, ThreadCard,
+    render_bump_add_prompt, render_bump_confirm, render_bump_hub, render_bump_thread_detail,
+    render_bump_threads_list, render_forums, render_help, render_menu, render_onboarding,
+    render_positions, render_recent_bumps, render_remove_bump_confirm, render_remove_forum_confirm,
+    render_settings, render_status, render_subscriptions, render_thread_card, render_token_help,
+    render_token_memo, render_top, render_unwatch_confirm, BumpThreadView, MenuData, RenderedView,
+    StatusData, SubscriptionView, ThreadCard,
 };
 use crate::storage::state::{
-    STATE_LAST_BUMP_ERROR, STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR, STATE_LAST_TRACK_AT,
-    STATE_LAST_TRACK_ERROR, STATE_TG_OFFSET,
+    STATE_DIALOGUE, STATE_LAST_BUMP_ERROR, STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR,
+    STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR, STATE_TG_OFFSET,
 };
 use crate::storage::{now_epoch, StorageError};
 use crate::telegram::markup::{callback_button, keyboard, url_button};
 use crate::telegram::TelegramError;
 
 const POLL_TIMEOUT_SECS: u32 = 25;
+const DIALOGUE_BUMP_ADD: &str = "bump_add";
 
 /// Run the Telegram long-polling loop until cancelled or the bot stops.
 pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<(), AppError> {
@@ -173,12 +175,32 @@ async fn handle_message(ctx: &AppContext, message: &Message) {
         return;
     }
     let lang = current_lang(ctx).await;
+    match ctx.db.get_state(STATE_DIALOGUE).await {
+        Ok(Some(dialogue)) => {
+            if dialogue == DIALOGUE_BUMP_ADD && !text.starts_with('/') {
+                handle_bump_add_input(ctx, text, now_epoch(), lang).await;
+                return;
+            }
+            if text.starts_with('/') {
+                if let Err(error) = ctx.db.clear_state(STATE_DIALOGUE).await {
+                    tracing::warn!(%error, "failed to clear dialogue state");
+                }
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "failed to read dialogue state");
+        }
+    }
     if !text.starts_with('/') {
-        reply_text(
+        reply_view(
             ctx,
-            lang.pick(
-                "Панель: /menu · справка: /help",
-                "Panel: /menu · help: /help",
+            RenderedView::with_keyboard(
+                lang.pick("Не понял сообщение.", "Unknown message."),
+                keyboard(vec![vec![callback_button(
+                    lang.pick("Меню", "Menu"),
+                    Callback::Menu.encode(),
+                )]]),
             ),
         )
         .await;
@@ -468,6 +490,106 @@ async fn load_bump_views(ctx: &AppContext) -> Result<Vec<BumpThreadView>, Storag
         views.push(BumpThreadView::from_parts(row, record.as_ref()));
     }
     Ok(views)
+}
+
+async fn load_bump_view(
+    ctx: &AppContext,
+    thread_id: i64,
+) -> Result<Option<BumpThreadView>, StorageError> {
+    let Some(row) = ctx.db.get_bump_thread(thread_id).await? else {
+        return Ok(None);
+    };
+    let record = ctx.db.get_thread(thread_id).await?;
+    Ok(Some(BumpThreadView::from_parts(&row, record.as_ref())))
+}
+
+async fn handle_bump_add_input(ctx: &AppContext, text: &str, now: i64, lang: Lang) {
+    let thread_id = match parse_ref(text, lang) {
+        Ok(id) => id,
+        Err(error) => {
+            reply_text(
+                ctx,
+                format!(
+                    "{}: {}. {}",
+                    lang.pick("Не удалось распознать тему", "Invalid thread reference"),
+                    html_escape(&error),
+                    lang.pick(
+                        "Отправьте ссылку или ID ещё раз либо нажмите Отмена.",
+                        "Send the URL or ID again or tap Cancel."
+                    )
+                ),
+            )
+            .await;
+            return;
+        }
+    };
+    let dto = match ctx.lolz.get_thread(thread_id).await {
+        Ok(dto) => dto,
+        Err(error) => {
+            reply_text(
+                ctx,
+                format!(
+                    "{}: {}",
+                    lang.pick("Не удалось получить тему", "Failed to fetch thread"),
+                    html_escape(&error.to_string())
+                ),
+            )
+            .await;
+            return;
+        }
+    };
+    let info = ThreadInfo::from(&dto);
+    if let Err(error) = ctx.db.upsert_thread_meta(&info, now).await {
+        tracing::warn!(%error, "failed to cache thread metadata");
+        reply_text(
+            ctx,
+            lang.pick(
+                "Внутренняя ошибка базы данных. Подробности в логах.",
+                "Internal database error. Check logs.",
+            ),
+        )
+        .await;
+        return;
+    }
+    if let Err(error) = ctx.db.add_bump_thread(thread_id, now).await {
+        tracing::warn!(%error, "failed to add auto-bump thread");
+        reply_text(
+            ctx,
+            lang.pick(
+                "Внутренняя ошибка базы данных. Подробности в логах.",
+                "Internal database error. Check logs.",
+            ),
+        )
+        .await;
+        return;
+    }
+    if let Err(error) = ctx.db.clear_state(STATE_DIALOGUE).await {
+        tracing::warn!(%error, "failed to clear dialogue state");
+    }
+    match load_bump_view(ctx, thread_id).await {
+        Ok(Some(view)) => reply_view(ctx, render_bump_thread_detail(&view, now, lang)).await,
+        Ok(None) => {
+            reply_text(
+                ctx,
+                lang.pick(
+                    "Тема добавлена, но карточка недоступна.",
+                    "Thread added, but its card is unavailable.",
+                ),
+            )
+            .await;
+        }
+        Err(error) => {
+            tracing::warn!(%error, "failed to load bump thread view");
+            reply_text(
+                ctx,
+                lang.pick(
+                    "Внутренняя ошибка базы данных. Подробности в логах.",
+                    "Internal database error. Check logs.",
+                ),
+            )
+            .await;
+        }
+    }
 }
 
 async fn reply_thread_fetch_error(
@@ -852,7 +974,7 @@ async fn handle_bump_command(
     match action {
         BumpAction::List => {
             let views = load_bump_views(ctx).await?;
-            reply_view(ctx, render_bump_list(&views, now, lang)).await;
+            reply_view(ctx, render_bump_hub(&views, now, lang)).await;
         }
         BumpAction::Add(reference) => {
             let thread_id = match parse_ref(&reference, lang) {
@@ -1369,7 +1491,45 @@ async fn dispatch_callback(
         }
         Callback::BumpList => {
             let views = load_bump_views(ctx).await?;
-            show_view(ctx, target, render_bump_list(&views, now, lang)).await;
+            show_view(ctx, target, render_bump_hub(&views, now, lang)).await;
+        }
+        Callback::BumpThreads => {
+            let views = load_bump_views(ctx).await?;
+            show_view(ctx, target, render_bump_threads_list(&views, lang)).await;
+        }
+        Callback::BumpThread(thread_id) => {
+            let view = match load_bump_view(ctx, thread_id).await? {
+                Some(view) => render_bump_thread_detail(&view, now, lang),
+                None => {
+                    let views = load_bump_views(ctx).await?;
+                    render_bump_threads_list(&views, lang)
+                }
+            };
+            show_view(ctx, target, view).await;
+        }
+        Callback::ToggleBumpEnabled(thread_id) => {
+            if let Some(row) = ctx.db.get_bump_thread(thread_id).await? {
+                ctx.db.set_bump_enabled(thread_id, row.enabled == 0).await?;
+            }
+            let view = match load_bump_view(ctx, thread_id).await? {
+                Some(view) => render_bump_thread_detail(&view, now, lang),
+                None => {
+                    let views = load_bump_views(ctx).await?;
+                    render_bump_threads_list(&views, lang)
+                }
+            };
+            show_view(ctx, target, view).await;
+        }
+        Callback::BumpAddStart => {
+            ctx.db
+                .set_state(STATE_DIALOGUE, DIALOGUE_BUMP_ADD, now)
+                .await?;
+            show_view(ctx, target, render_bump_add_prompt(lang)).await;
+        }
+        Callback::CancelDialogue => {
+            ctx.db.clear_state(STATE_DIALOGUE).await?;
+            let views = load_bump_views(ctx).await?;
+            show_view(ctx, target, render_bump_hub(&views, now, lang)).await;
         }
         Callback::BumpConfirm(thread_id) => match ctx.lolz.get_thread(thread_id).await {
             Ok(dto) => {
@@ -1438,7 +1598,7 @@ async fn dispatch_callback(
         Callback::ConfirmRemoveBumpThread(thread_id) => {
             ctx.db.remove_bump_thread(thread_id).await?;
             let views = load_bump_views(ctx).await?;
-            show_view(ctx, target, render_bump_list(&views, now, lang)).await;
+            show_view(ctx, target, render_bump_threads_list(&views, lang)).await;
         }
     }
     Ok(())
