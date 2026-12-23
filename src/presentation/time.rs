@@ -1,22 +1,26 @@
-//! Moscow time formatting helpers (UTC+3, no DST).
+//! Timestamp and UTC offset formatting helpers.
 
 use time::macros::format_description;
 use time::{OffsetDateTime, UtcOffset};
 
-fn msk_offset() -> UtcOffset {
-    UtcOffset::from_hms(3, 0, 0).unwrap_or(UtcOffset::UTC)
+fn utc_offset(offset_min: i64) -> UtcOffset {
+    let seconds = i32::try_from(offset_min.clamp(-720, 840)).unwrap_or(0) * 60;
+    UtcOffset::from_whole_seconds(seconds).unwrap_or(UtcOffset::UTC)
 }
 
-fn to_msk(ts: i64) -> Option<OffsetDateTime> {
+fn to_local(ts: i64, offset_min: i64) -> Option<OffsetDateTime> {
     OffsetDateTime::from_unix_timestamp(ts)
         .ok()
-        .map(|value| value.to_offset(msk_offset()))
+        .map(|value| value.to_offset(utc_offset(offset_min)))
 }
 
-/// Format `dd.mm HH:MM`, or a hyphen for missing timestamps.
+/// Format `dd.mm HH:MM` in the configured UTC offset, or a hyphen for missing timestamps.
 #[must_use]
-pub fn fmt_datetime(ts: Option<i64>) -> String {
-    let Some(value) = ts.filter(|value| *value > 0).and_then(to_msk) else {
+pub fn fmt_datetime(ts: Option<i64>, offset_min: i64) -> String {
+    let Some(value) = ts
+        .filter(|value| *value > 0)
+        .and_then(|value| to_local(value, offset_min))
+    else {
         return "-".to_owned();
     };
     value
@@ -24,11 +28,19 @@ pub fn fmt_datetime(ts: Option<i64>) -> String {
         .unwrap_or_else(|_| "-".to_owned())
 }
 
-/// Minute of day in MSK for a timestamp.
+/// Minute of day in the configured UTC offset.
 #[must_use]
-pub fn msk_minute_of_day(ts: i64) -> u16 {
-    let Some(value) = to_msk(ts) else {
+pub fn minute_of_day(ts: i64, offset_min: i64) -> u16 {
+    let Some(value) = to_local(ts, offset_min) else {
         return 0;
     };
     u16::from(value.hour()) * 60 + u16::from(value.minute())
+}
+
+/// Format a UTC offset as `UTC+03:00` or `UTC-05:30`.
+#[must_use]
+pub fn format_utc_offset(offset_min: i64) -> String {
+    let sign = if offset_min < 0 { '-' } else { '+' };
+    let abs = offset_min.abs();
+    format!("UTC{sign}{:02}:{:02}", abs / 60, abs % 60)
 }

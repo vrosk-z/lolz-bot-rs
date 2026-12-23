@@ -10,7 +10,7 @@ Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, s
 - **Thread subscriptions**: `/watch <url|id> [all|replies|bumps]` starts from the current thread state without replaying history.
 - **Forum tracker and analytics**: `/forums add <id>` logs bumps and tracks positions (`/top`, `/bumps`). First poll per forum is a silent baseline.
 - **Competitor and new-thread alerts**: `/forums alert <id> off|above|all` for bumps; `/forums new <id> on|off` for new open threads created within 24h. Widening `track_pages` baselines newly included pages silently.
-- **Transactional outbox**: state updates and events commit together in `BEGIN IMMEDIATE` transactions with dedup keys, quiet hours (MSK), global pause, HTTP 429 retry delays, and daily pruning (30d outbox/cache, 90d bump history).
+- **Transactional outbox**: state updates and events commit together in `BEGIN IMMEDIATE` transactions with dedup keys, quiet hours in the configured UTC offset, global pause, HTTP 429 retry delays, and daily pruning (30d outbox/cache, 90d bump history).
 - **UI and i18n**: tables for panels and analytics, `<details>` for long posts and reply digests, colored buttons (`primary`, `success`, `danger`), first-run RU/EN picker on `/start`, token rotation guide in `/settings` (token stays in `.env` only), and localized Telegram command menus.
 
 Access is restricted to `ADMIN_ID` in a private chat. The Lolzteam token requires `read` and `post` scopes ([account/api](https://lolz.live/account/api)).
@@ -24,7 +24,7 @@ Access is restricted to `ADMIN_ID` in a private chat. The Lolzteam token require
 | `src/telegram/` | Bot API 10.5 client (`frankenstein`), Rich Messages, styled inline keyboard helpers, sanitized errors. |
 | `src/storage/` | SQLite (`WAL`, `synchronous = FULL`, `foreign_keys = ON`, single connection), migrations, outbox, pruning. |
 | `src/jobs/` | Background loops: tracker, poller, bumper, notifier. |
-| `src/presentation/` | Pure Rich HTML view renderers (RU/EN) and MSK time formatting. |
+| `src/presentation/` | Pure Rich HTML view renderers (RU/EN) and timezone-aware time formatting. |
 | `src/bot/` | Slash command parser and update router. |
 | `src/app.rs` | Composition root, task supervision, graceful shutdown, `check` command. |
 
@@ -54,7 +54,8 @@ Standard `HTTP_PROXY` and `HTTPS_PROXY` variables are honored.
 | `track_interval_sec` | `300` | `60..3600` |
 | `track_pages` | `3` | `1..5` (20 threads/page) |
 | `bump_poll_interval_sec` | `60` | `30..3600` |
-| `quiet_hours` | `off` | `off` or `HH:MM-HH:MM` (MSK) |
+| `quiet_hours` | `off` | `off` or `HH:MM-HH:MM` in the configured UTC offset |
+| `utc_offset_min` | `180` | UTC offset in minutes, `-720..840` (managed in Settings) |
 | `paused` | `0` | Managed via `/pause` and `/resume` |
 | `lang` | `ru` | `ru` or `en` |
 

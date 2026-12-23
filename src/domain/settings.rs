@@ -11,8 +11,10 @@ pub const KEY_TRACK_INTERVAL: &str = "track_interval_sec";
 pub const KEY_TRACK_PAGES: &str = "track_pages";
 /// Setting key for how often the bumper re-checks unknown cooldown states.
 pub const KEY_BUMP_POLL_INTERVAL: &str = "bump_poll_interval_sec";
-/// Setting key for MSK quiet hours (`off` or `HH:MM-HH:MM`).
+/// Setting key for quiet hours (`off` or `HH:MM-HH:MM`) in the configured UTC offset.
 pub const KEY_QUIET_HOURS: &str = "quiet_hours";
+/// Setting key for the display UTC offset in minutes (`-720..=840`).
+pub const KEY_UTC_OFFSET: &str = "utc_offset_min";
 /// Setting key for the global notification pause flag (`0`/`1`).
 pub const KEY_PAUSED: &str = "paused";
 /// Setting key for the interface language (`ru`/`en`).
@@ -26,6 +28,8 @@ pub const DEFAULT_TRACK_INTERVAL: i64 = 300;
 pub const DEFAULT_TRACK_PAGES: i64 = 3;
 /// Default bumper re-check interval in seconds.
 pub const DEFAULT_BUMP_POLL_INTERVAL: i64 = 60;
+/// Default UTC offset in minutes (UTC+03:00).
+pub const DEFAULT_UTC_OFFSET_MIN: i64 = 180;
 
 /// Alert modes for competitor bumps in a tracked forum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +89,7 @@ impl AlertMode {
 #[error("{0}")]
 pub struct SettingsValueError(pub &'static str);
 
-/// MSK quiet hours window. Windows crossing midnight are supported.
+/// Quiet hours window in the configured UTC offset. Windows crossing midnight are supported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QuietHours {
     /// Start minute of day (inclusive), `0..1440`.
@@ -188,6 +192,47 @@ fn parse_range(
     Ok(value)
 }
 
+/// Parse a UTC offset in minutes (`180`, `+03:00`, `UTC+03:00`, `-05:30`).
+pub fn parse_utc_offset(raw: &str) -> Result<i64, SettingsValueError> {
+    let trimmed = raw.trim();
+    if let Ok(minutes) = trimmed.parse::<i64>() {
+        return validate_utc_offset(minutes);
+    }
+    let value = trimmed
+        .strip_prefix("UTC")
+        .or_else(|| trimmed.strip_prefix("utc"))
+        .unwrap_or(trimmed);
+    let (sign, rest) = if let Some(rest) = value.strip_prefix('+') {
+        (1_i64, rest)
+    } else if let Some(rest) = value.strip_prefix('-') {
+        (-1_i64, rest)
+    } else {
+        return Err(SettingsValueError("часовой пояс: UTC+HH:MM или минуты"));
+    };
+    let (hours_raw, minutes_raw) = rest.split_once(':').unwrap_or((rest, "0"));
+    if hours_raw.is_empty() || minutes_raw.is_empty() {
+        return Err(SettingsValueError("часовой пояс: UTC+HH:MM или минуты"));
+    }
+    let hours = hours_raw
+        .parse::<i64>()
+        .map_err(|_| SettingsValueError("часовой пояс: UTC+HH:MM или минуты"))?;
+    let minutes = minutes_raw
+        .parse::<i64>()
+        .map_err(|_| SettingsValueError("часовой пояс: UTC+HH:MM или минуты"))?;
+    if !(0..=14).contains(&hours) || !(0..=59).contains(&minutes) {
+        return Err(SettingsValueError("часовой пояс вне диапазона"));
+    }
+    validate_utc_offset(sign * (hours * 60 + minutes))
+}
+
+fn validate_utc_offset(minutes: i64) -> Result<i64, SettingsValueError> {
+    if (-720..=840).contains(&minutes) {
+        Ok(minutes)
+    } else {
+        Err(SettingsValueError("часовой пояс вне диапазона"))
+    }
+}
+
 /// Validate and normalize a user-supplied setting value.
 pub fn normalize_setting(key: &str, raw: &str) -> Result<String, SettingsValueError> {
     match key {
@@ -206,6 +251,7 @@ pub fn normalize_setting(key: &str, raw: &str) -> Result<String, SettingsValueEr
             let parsed = QuietHours::parse(raw)?;
             Ok(parsed.map_or_else(|| "off".to_owned(), QuietHours::format))
         }
+        KEY_UTC_OFFSET => parse_utc_offset(raw).map(|value| value.to_string()),
         KEY_LANG => Lang::parse(raw).map(|lang| lang.as_str().to_owned()),
         _ => Err(SettingsValueError("неизвестный параметр")),
     }

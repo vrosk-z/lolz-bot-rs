@@ -3,8 +3,8 @@ use lolz_bot::domain::callback::Callback;
 use lolz_bot::domain::event::{EventPayload, ReplyPreview};
 use lolz_bot::domain::i18n::Lang;
 use lolz_bot::domain::settings::{
-    normalize_setting, parse_watch_events_or_all, AlertMode, QuietHours, KEY_LANG, KEY_QUIET_HOURS,
-    KEY_SUB_POLL_INTERVAL, KEY_TRACK_PAGES,
+    normalize_setting, parse_utc_offset, parse_watch_events_or_all, AlertMode, QuietHours,
+    KEY_LANG, KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_PAGES, KEY_UTC_OFFSET,
 };
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::text::{
@@ -76,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..30, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..48, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
             1 => Callback::Positions,
@@ -107,7 +107,25 @@ proptest! {
             26 => Callback::BumpThread(id),
             27 => Callback::ToggleBumpEnabled(id),
             28 => Callback::BumpAddStart,
-            _ => Callback::CancelDialogue,
+            29 => Callback::CancelDialogue,
+            30 => Callback::Help,
+            31 => Callback::ForumList,
+            32 => Callback::ForumDetail(id),
+            33 => Callback::ForumAddStart,
+            34 => Callback::SubscriptionList,
+            35 => Callback::SubscriptionDetail(id),
+            36 => Callback::SubscriptionAddStart,
+            37 => Callback::ToggleSubscriptionReplies(id),
+            38 => Callback::ToggleSubscriptionBumps(id),
+            39 => Callback::SettingsLang,
+            40 => Callback::SettingsPause,
+            41 => Callback::TimezonePicker,
+            42 => Callback::SetTimezone((id % 1200) - 600),
+            43 => Callback::EditQuietHours,
+            44 => Callback::EditSubInterval,
+            45 => Callback::EditTrackInterval,
+            46 => Callback::EditTrackPages,
+            _ => Callback::EditBumpInterval,
         };
         let encoded = callback.encode();
         prop_assert!(encoded.len() <= 64);
@@ -333,4 +351,12 @@ fn text_helpers_handle_unicode_and_html() {
     assert_eq!(format_duration(None, Lang::Ru), "-");
     assert_eq!(normalize_setting(KEY_LANG, "EN").expect("en"), "en");
     assert!(normalize_setting(KEY_LANG, "de").is_err());
+    assert_eq!(parse_utc_offset("+03:00").expect("offset"), 180);
+    assert_eq!(parse_utc_offset("UTC-05:30").expect("offset"), -330);
+    assert_eq!(parse_utc_offset("0").expect("offset"), 0);
+    assert!(parse_utc_offset("+15:00").is_err());
+    assert_eq!(
+        normalize_setting(KEY_UTC_OFFSET, "UTC+04:00").expect("offset setting"),
+        "240"
+    );
 }

@@ -6,11 +6,13 @@ use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::thread::ThreadInfo;
 use lolz_bot::presentation::views::{
     render_bump_add_prompt, render_bump_confirm, render_bump_hub, render_bump_thread_detail,
-    render_bump_threads_list, render_event, render_forums, render_help, render_menu,
-    render_onboarding, render_positions, render_recent_bumps, render_remove_bump_confirm,
-    render_remove_forum_confirm, render_settings, render_status, render_subscriptions,
-    render_thread_card, render_token_help, render_token_memo, render_top, render_unwatch_confirm,
-    BumpThreadView, MenuData, StatusData, SubscriptionView, ThreadCard,
+    render_bump_threads_list, render_event, render_forum_detail, render_forum_list, render_forums,
+    render_help, render_help_view, render_menu, render_onboarding, render_positions,
+    render_recent_bumps, render_remove_bump_confirm, render_remove_forum_confirm,
+    render_setting_prompt, render_settings, render_status, render_subscription_detail,
+    render_subscription_list, render_subscriptions, render_thread_card, render_timezone_picker,
+    render_token_help, render_token_memo, render_top, render_unwatch_confirm, BumpThreadView,
+    MenuData, StatusData, SubscriptionView, ThreadCard,
 };
 use lolz_bot::storage::analytics::{RecentBump, TopBumper};
 use lolz_bot::storage::bump_threads::BumpThread;
@@ -96,7 +98,7 @@ fn renders_own_bump_with_escaping_and_primary_button() {
         pos_before: Some(78),
         next_available_at: Some(1_700_064_000),
     };
-    let view = render_event(&payload, Lang::Ru);
+    let view = render_event(&payload, Lang::Ru, 180);
     assert!(view.text.contains("A &lt;b&gt;title&lt;/b&gt;"));
     assert!(view.text.contains("#18 ← #78"));
     assert!(!view.text.contains("без закрепов"));
@@ -118,7 +120,7 @@ fn renders_own_bump_with_escaping_and_primary_button() {
         .expect("menu button");
     assert_eq!(menu_button.callback_data.as_deref(), Some("menu"));
 
-    let en = render_event(&payload, Lang::En);
+    let en = render_event(&payload, Lang::En, 180);
     assert!(en.text.contains("Thread bumped"));
     assert!(en.text.contains("#18 ← #78"));
     assert!(!en.text.contains("non-sticky"));
@@ -133,7 +135,7 @@ fn renders_own_bump_with_escaping_and_primary_button() {
         pos_before: Some(18),
         next_available_at: None,
     };
-    assert!(render_event(&unchanged, Lang::Ru)
+    assert!(render_event(&unchanged, Lang::Ru, 180)
         .text
         .contains("<b>#18</b>"));
     let unknown = EventPayload::OwnBump {
@@ -146,7 +148,7 @@ fn renders_own_bump_with_escaping_and_primary_button() {
         pos_before: Some(78),
         next_available_at: None,
     };
-    assert!(render_event(&unknown, Lang::Ru)
+    assert!(render_event(&unknown, Lang::Ru, 180)
         .text
         .contains("<b>не определена</b>"));
 }
@@ -167,7 +169,7 @@ fn renders_detected_bump_interval_and_position() {
         my_pos: Some(5),
         own: false,
     };
-    let view = render_event(&payload, Lang::Ru);
+    let view = render_event(&payload, Lang::Ru, 180);
     assert!(view.text.contains("1039"));
     assert!(view.text.contains("18ч 00м"));
     assert!(view.text.contains("#2 ← #8"));
@@ -190,7 +192,7 @@ fn renders_single_and_digest_replies_with_details() {
             text: "hello <world>".to_owned(),
         }],
     };
-    let single_view = render_event(&single, Lang::Ru);
+    let single_view = render_event(&single, Lang::Ru, 180);
     assert!(single_view.text.contains("hello &lt;world&gt;"));
     assert!(single_view.text.contains("carol"));
 
@@ -208,7 +210,7 @@ fn renders_single_and_digest_replies_with_details() {
             })
             .collect(),
     };
-    let digest_view = render_event(&digest, Lang::En);
+    let digest_view = render_event(&digest, Lang::En, 180);
     assert!(digest_view.text.contains("Messages: <b>6</b>"));
     assert!(digest_view.text.contains("<details><summary>"));
     assert!(digest_view.text.contains("user6"));
@@ -229,7 +231,7 @@ fn renders_new_thread_with_collapsible_details() {
         created_at: 1_700_000_000,
         text: long_body,
     };
-    let view = render_event(&payload, Lang::Ru);
+    let view = render_event(&payload, Lang::Ru, 180);
     assert!(view.text.contains("Новая тема · Поиск исполнителей"));
     assert!(view.text.contains("<details><summary>"));
     assert!(view.text.contains("client"));
@@ -246,7 +248,7 @@ fn renders_thread_bumped_event() {
         username: "eve".to_owned(),
         bump_ts: 1_700_000_000,
     };
-    let view = render_event(&payload, Lang::En);
+    let view = render_event(&payload, Lang::En, 180);
     assert!(view.text.contains("Thread bumped"));
     assert!(view.text.contains("eve"));
     assert!(view.text.contains("733"));
@@ -256,6 +258,7 @@ fn sample_menu(lang: Lang, paused: bool) -> MenuData {
     MenuData {
         paused,
         lang,
+        utc_offset_min: 180,
         subscriptions: 2,
         forums: 1,
         pending_events: 0,
@@ -282,15 +285,20 @@ fn renders_menu_and_positions_in_both_languages() {
     let now = 1_700_000_000;
     let menu_ru = render_menu(&sample_menu(Lang::Ru, false), now);
     assert!(menu_ru.text.contains("работает"));
+    assert!(menu_ru.text.contains("Разделы"));
     assert!(!menu_ru.text.contains("MSK"));
     assert!(!menu_ru.text.contains(" (~"));
-    assert!(menu_ru.text.contains("<table>"));
     let menu_en = render_menu(&sample_menu(Lang::En, true), now);
     assert!(menu_en.text.contains("paused"));
     let kb = menu_en.keyboard.expect("keyboard");
     let last_row = kb.inline_keyboard.last().expect("last row");
     assert_eq!(last_row[0].style, Some(ButtonStyle::Success));
-    assert_eq!(last_row[1].callback_data.as_deref(), Some("lang"));
+    assert_eq!(last_row[1].callback_data.as_deref(), Some("menu"));
+    assert!(kb
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .any(|btn| btn.callback_data.as_deref() == Some("help")));
 
     let positions = render_positions(&sample_menu(Lang::Ru, false), now);
     assert!(positions.text.contains("<b>#3</b>"));
@@ -320,6 +328,7 @@ fn renders_analytics_tables() {
         }],
         7,
         Lang::En,
+        180,
     );
     assert!(top.text.contains("<table>"));
     assert!(top.text.contains("Free dev (1039)"));
@@ -343,6 +352,7 @@ fn renders_analytics_tables() {
             title: "T".to_owned(),
         }],
         Lang::Ru,
+        180,
     );
     assert!(recent.text.contains("#1 ← #4"));
     assert!(!recent.text.contains("~12h"));
@@ -379,7 +389,7 @@ fn destructive_actions_render_confirmation_with_cancel() {
         unwatch.keyboard.expect("kb").inline_keyboard[0][1]
             .callback_data
             .as_deref(),
-        Some("subs")
+        Some("sub:55")
     );
 }
 
@@ -398,10 +408,14 @@ fn renders_lists_status_and_styled_actions() {
         title: "Thread".to_owned(),
         view_url: "https://lolz.team/threads/10/".to_owned(),
     }];
-    let subs_view = render_subscriptions(&subs, Lang::Ru);
-    assert!(subs_view.text.contains("ответы и бампы"));
+    let subs_hub = render_subscriptions(&subs, Lang::Ru);
+    assert!(subs_hub.text.contains("<b>1</b>"));
+    let subs_list = render_subscription_list(&subs, Lang::Ru);
+    assert!(subs_list.text.contains("Список подписок"));
+    let subs_detail = render_subscription_detail(&subs[0], 180, Lang::Ru);
+    assert!(subs_detail.text.contains("ответы и бампы"));
     assert_eq!(
-        subs_view.keyboard.expect("kb").inline_keyboard[0][0].style,
+        subs_detail.keyboard.expect("kb").inline_keyboard[2][0].style,
         Some(ButtonStyle::Danger)
     );
 
@@ -412,11 +426,22 @@ fn renders_lists_status_and_styled_actions() {
         alert_new: 1,
         added_at: 1,
     }];
-    let forums_view = render_forums(&forums, Lang::Ru);
+    let forums_hub = render_forums(&forums, Lang::Ru);
+    assert!(forums_hub.text.contains("<b>1</b>"));
+    let forum_list = render_forum_list(&forums, Lang::Ru);
+    assert!(
+        forum_list.keyboard.expect("list keyboard").inline_keyboard[0][0]
+            .text
+            .contains("Free dev")
+    );
+    let forums_view = render_forum_detail(&forums[0], Lang::Ru);
     assert!(forums_view.text.contains("выше меня"));
     let kb = forums_view.keyboard.expect("kb");
-    assert_eq!(kb.inline_keyboard[0][1].style, Some(ButtonStyle::Success));
     assert_eq!(kb.inline_keyboard[1][0].style, Some(ButtonStyle::Danger));
+    assert_eq!(
+        kb.inline_keyboard[1][0].callback_data.as_deref(),
+        Some("fdel:1039")
+    );
 
     let bumps = vec![BumpThreadView::from_parts(
         &BumpThread {
@@ -448,13 +473,13 @@ fn renders_lists_status_and_styled_actions() {
             updated_at: 1,
         }),
     )];
-    assert!(render_bump_thread_detail(&bumps[0], 100, Lang::En)
+    assert!(render_bump_thread_detail(&bumps[0], 100, Lang::En, 180)
         .text
         .contains("checking"));
     assert!(render_bump_threads_list(&bumps, Lang::En)
         .text
         .contains("Auto-bump threads"));
-    assert!(render_bump_hub(&bumps, 100, Lang::En)
+    assert!(render_bump_hub(&bumps, 100, Lang::En, 180)
         .text
         .contains("<b>1</b>"));
     let prompt = render_bump_add_prompt(Lang::Ru);
@@ -516,13 +541,13 @@ fn renders_thread_card_and_bump_confirm_styles() {
         auto_bump: true,
         pos: Some(2),
     };
-    let view = render_thread_card(&card, Lang::Ru);
+    let view = render_thread_card(&card, Lang::Ru, 180);
     let kb = view.keyboard.expect("keyboard");
     assert_eq!(kb.inline_keyboard[0][0].style, Some(ButtonStyle::Primary));
     assert_eq!(kb.inline_keyboard[1][0].style, Some(ButtonStyle::Danger));
     assert_eq!(kb.inline_keyboard[1][1].style, Some(ButtonStyle::Primary));
 
-    let confirm = render_bump_confirm(&info, Lang::En);
+    let confirm = render_bump_confirm(&info, Lang::En, 180);
     assert_eq!(
         confirm.keyboard.expect("kb").inline_keyboard[0][0].style,
         Some(ButtonStyle::Success)
@@ -542,7 +567,7 @@ fn escaped_html_heavy_events_stay_within_rich_message_limit() {
         created_at: 1_700_000_000,
         text: "<&>".repeat(4_000),
     };
-    let view = render_event(&payload, Lang::Ru);
+    let view = render_event(&payload, Lang::Ru, 180);
     assert!(view.text.encode_utf16().count() <= 32_768);
     assert!(view.text.contains("…"));
 }
@@ -581,8 +606,43 @@ fn onboarding_and_token_help_views_render_expected_controls() {
     let en = render_token_help(Lang::En);
     assert!(en.text.contains("not stored in SQLite"));
     let settings = render_settings(&RuntimeSettings::default());
+    assert!(settings.text.contains("UTC+03:00"));
     let skb = settings.keyboard.expect("settings keyboard");
-    assert!(skb.inline_keyboard[0]
+    assert!(skb
+        .inline_keyboard
         .iter()
+        .flatten()
         .any(|btn| btn.callback_data.as_deref() == Some("tokhelp")));
+    assert!(skb
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .any(|btn| btn.callback_data.as_deref() == Some("tzlist")));
+
+    let picker = render_timezone_picker(180, Lang::Ru);
+    assert!(picker.text.contains("UTC+03:00"));
+    let pkb = picker.keyboard.expect("picker keyboard");
+    assert!(pkb
+        .inline_keyboard
+        .iter()
+        .flatten()
+        .any(|btn| btn.callback_data.as_deref() == Some("tz:-300")));
+    let prompt = render_setting_prompt(
+        lolz_bot::domain::settings::KEY_QUIET_HOURS,
+        &RuntimeSettings::default(),
+        Some("ошибка"),
+        Lang::Ru,
+    );
+    assert!(prompt.text.contains("23:00-09:00"));
+    assert!(prompt.text.contains("UTC+03:00"));
+    assert!(prompt.text.contains("ошибка"));
+
+    let help = render_help_view(Lang::Ru);
+    assert!(help.text.contains("/menu"));
+    assert_eq!(
+        help.keyboard.expect("kb").inline_keyboard[0][0]
+            .callback_data
+            .as_deref(),
+        Some("menu")
+    );
 }

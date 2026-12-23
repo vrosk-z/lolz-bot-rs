@@ -9,7 +9,7 @@ use lolz_bot::jobs::notifier::notify_once;
 use lolz_bot::jobs::poller::poll_once;
 use lolz_bot::jobs::tracker::track_once;
 use lolz_bot::lolz::LolzClient;
-use lolz_bot::presentation::time::msk_minute_of_day;
+use lolz_bot::presentation::time::minute_of_day;
 use lolz_bot::storage::{now_epoch, Database};
 use lolz_bot::telegram::TelegramClient;
 use mockito::Server;
@@ -431,7 +431,7 @@ async fn notifier_delivers_defers_when_paused_and_quiet() {
     assert_eq!(db.pending_outbox_count().await.expect("pending"), 1);
 
     db.set_paused(false, now).await.expect("resume");
-    let minute = msk_minute_of_day(now_epoch());
+    let minute = minute_of_day(now_epoch(), 180);
     let start = (minute + 1439) % 1440;
     let end = (minute + 2) % 1440;
     let quiet = format!("{}-{}", msk_hhmm(start), msk_hhmm(end));

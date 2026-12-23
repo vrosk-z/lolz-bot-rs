@@ -6,7 +6,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::context::AppContext;
 use crate::domain::event::EventPayload;
-use crate::presentation::time::msk_minute_of_day;
+use crate::presentation::time::minute_of_day;
 use crate::presentation::views::render_event;
 use crate::storage::now_epoch;
 use crate::telegram::TelegramError;
@@ -36,7 +36,7 @@ pub async fn notify_once(ctx: &AppContext) -> Result<(), crate::storage::Storage
     }
 
     if let Some(quiet) = settings.quiet_hours {
-        let minute = msk_minute_of_day(now);
+        let minute = minute_of_day(now, settings.utc_offset_min);
         if quiet.contains(minute) {
             let resume_at = now.saturating_add(quiet.seconds_until_end(minute));
             let events = ctx.db.due_outbox(now, QUIET_BATCH_LIMIT).await?;
@@ -59,7 +59,7 @@ pub async fn notify_once(ctx: &AppContext) -> Result<(), crate::storage::Storage
                 continue;
             }
         };
-        let view = render_event(&payload, settings.lang);
+        let view = render_event(&payload, settings.lang, settings.utc_offset_min);
         match ctx
             .tg
             .send_message(ctx.admin_id, &view.text, view.keyboard)

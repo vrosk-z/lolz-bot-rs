@@ -376,10 +376,7 @@ async fn e2e_onboarding_selects_language_then_memo_then_menu() {
         .and_then(|rich| rich.get("html"))
         .and_then(Value::as_str)
         .expect("menu html");
-    assert!(
-        menu.contains("Auto-bump not configured"),
-        "menu html: {menu}"
-    );
+    assert!(menu.contains("Auto-bump: <b>0</b>"), "menu html: {menu}");
 
     let db = Database::connect(&db_path).await.expect("reopen db");
     assert_eq!(
@@ -458,5 +455,92 @@ async fn e2e_auto_bump_add_via_button_dialogue() {
         .await
         .expect("dialogue state")
         .is_none());
+    db.close().await;
+}
+
+#[tokio::test]
+async fn e2e_forums_subscriptions_and_timezone_fsm() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db_path = dir.path().join("fsm.db");
+    let telegram = FakeTelegram::start();
+    telegram.push_update(callback_update(1, ADMIN_ID, ADMIN_ID, "fadd"));
+    telegram.push_update(message_update(2, ADMIN_ID, ADMIN_ID, "1039"));
+    telegram.push_update(callback_update(3, ADMIN_ID, ADMIN_ID, "sadd"));
+    telegram.push_update(message_update(
+        4,
+        ADMIN_ID,
+        ADMIN_ID,
+        "https://lolz.team/threads/1001/",
+    ));
+    telegram.push_update(callback_update(5, ADMIN_ID, ADMIN_ID, "tz:240"));
+    let lolz = TestServer::start(Arc::new(|request| {
+        let path = request.path.split('?').next().unwrap_or_default();
+        match (request.method.as_str(), path) {
+            ("GET", "/forums/1039") => {
+                respond(json!({"forum": {"node_id": 1039, "title": "Free dev"}}))
+            }
+            ("GET", "/threads/1001") => respond(json!({
+                "thread": thread_json(1001, "Thread 1001", 1000, 60, true)
+            })),
+            _ => HttpResponse::json(404, r#"{"errors":["not found"]}"#),
+        }
+    }));
+    let env_path = write_env_file(dir.path(), &telegram.base_url(), &lolz.base_url(), &db_path);
+    let (child, log_path) = spawn_bot(dir.path(), &env_path, "serve");
+    let ready = wait_until(Duration::from_secs(10), || {
+        let edits = telegram
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/editMessageText"))
+            .count();
+        edits >= 3 && telegram.sent_texts().len() >= 2
+    });
+    let status = stop_bot(child, &log_path);
+    assert!(
+        ready,
+        "FSM flow did not finish; sends={:?}, log:\n{}",
+        telegram.sent_texts(),
+        read_log(&log_path)
+    );
+    assert!(
+        status.success(),
+        "bot exited with {status}; log:\n{}",
+        read_log(&log_path)
+    );
+
+    let sends = telegram.sent_texts();
+    assert!(sends.iter().any(|text| text.contains("Free dev")));
+    assert!(sends.iter().any(|text| text.contains("Thread 1001")));
+    let edits: Vec<Value> = telegram
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/editMessageText"))
+        .map(|request| request.json())
+        .collect();
+    let last_html = edits
+        .last()
+        .and_then(|body| body.get("rich_message"))
+        .and_then(|rich| rich.get("html"))
+        .and_then(Value::as_str)
+        .expect("settings html");
+    assert!(
+        last_html.contains("UTC+04:00"),
+        "settings html: {last_html}"
+    );
+
+    let db = Database::connect(&db_path).await.expect("reopen db");
+    assert!(db.get_forum(1039).await.expect("forum").is_some());
+    assert!(db
+        .get_subscription(1001)
+        .await
+        .expect("subscription")
+        .is_some());
+    assert_eq!(
+        db.runtime_settings()
+            .await
+            .expect("settings")
+            .utc_offset_min,
+        240
+    );
     db.close().await;
 }

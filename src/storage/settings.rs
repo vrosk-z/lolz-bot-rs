@@ -6,10 +6,10 @@ use sqlx::FromRow;
 
 use crate::domain::i18n::Lang;
 use crate::domain::settings::{
-    normalize_setting, QuietHours, SettingsValueError, DEFAULT_BUMP_POLL_INTERVAL,
-    DEFAULT_SUB_POLL_INTERVAL, DEFAULT_TRACK_INTERVAL, DEFAULT_TRACK_PAGES, KEY_BUMP_POLL_INTERVAL,
-    KEY_LANG, KEY_PAUSED, KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_INTERVAL,
-    KEY_TRACK_PAGES,
+    normalize_setting, parse_utc_offset, QuietHours, SettingsValueError,
+    DEFAULT_BUMP_POLL_INTERVAL, DEFAULT_SUB_POLL_INTERVAL, DEFAULT_TRACK_INTERVAL,
+    DEFAULT_TRACK_PAGES, DEFAULT_UTC_OFFSET_MIN, KEY_BUMP_POLL_INTERVAL, KEY_LANG, KEY_PAUSED,
+    KEY_QUIET_HOURS, KEY_SUB_POLL_INTERVAL, KEY_TRACK_INTERVAL, KEY_TRACK_PAGES, KEY_UTC_OFFSET,
 };
 
 use super::{Database, StorageError, StorageResult};
@@ -31,8 +31,10 @@ pub struct RuntimeSettings {
     pub track_pages: i64,
     /// Bumper re-check interval in seconds.
     pub bump_poll_interval_sec: i64,
-    /// Quiet hours in MSK, when enabled.
+    /// Quiet hours in the configured UTC offset, when enabled.
     pub quiet_hours: Option<QuietHours>,
+    /// Display UTC offset in minutes.
+    pub utc_offset_min: i64,
     /// Whether background notifications are paused.
     pub paused: bool,
     /// Active bot interface language.
@@ -47,6 +49,7 @@ impl Default for RuntimeSettings {
             track_pages: DEFAULT_TRACK_PAGES,
             bump_poll_interval_sec: DEFAULT_BUMP_POLL_INTERVAL,
             quiet_hours: None,
+            utc_offset_min: DEFAULT_UTC_OFFSET_MIN,
             paused: false,
             lang: Lang::Ru,
         }
@@ -147,6 +150,11 @@ impl Database {
                 Lang::parse(raw).map_err(|_| StorageError::InvalidData("lang must be ru or en"))?
             }
         };
+        let utc_offset_min = match map.get(KEY_UTC_OFFSET) {
+            None => DEFAULT_UTC_OFFSET_MIN,
+            Some(raw) => parse_utc_offset(raw)
+                .map_err(|_| StorageError::InvalidData("utc_offset_min is invalid"))?,
+        };
         Ok(RuntimeSettings {
             sub_poll_interval_sec: int_setting(
                 KEY_SUB_POLL_INTERVAL,
@@ -163,6 +171,7 @@ impl Database {
                 3600,
             )?,
             quiet_hours,
+            utc_offset_min,
             paused,
             lang,
         })

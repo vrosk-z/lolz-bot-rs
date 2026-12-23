@@ -17,16 +17,34 @@ pub enum Callback {
     RecentBumps(i64),
     /// Show subscriptions.
     Subscriptions,
+    /// Show the subscription picker.
+    SubscriptionList,
+    /// Open one subscription.
+    SubscriptionDetail(i64),
+    /// Ask for a thread reference to watch.
+    SubscriptionAddStart,
+    /// Toggle reply notifications for a subscription.
+    ToggleSubscriptionReplies(i64),
+    /// Toggle bump notifications for a subscription.
+    ToggleSubscriptionBumps(i64),
     /// Toggle a thread subscription.
     ToggleWatch(i64),
     /// Show tracked forums.
     Forums,
+    /// Show the forum picker.
+    ForumList,
+    /// Open one tracked forum.
+    ForumDetail(i64),
+    /// Ask for a forum ID to track.
+    ForumAddStart,
     /// Cycle a forum alert mode.
     CycleForumAlert(i64),
     /// Toggle new-thread alerts for a tracked forum.
     ToggleForumNew(i64),
     /// Remove a tracked forum.
     RemoveForum(i64),
+    /// Show the commands reference.
+    Help,
     /// Confirm removing a tracked forum.
     ConfirmRemoveForum(i64),
     /// Confirm removing an auto-bump thread.
@@ -41,6 +59,24 @@ pub enum Callback {
     TogglePause,
     /// Switch interface language between Russian and English.
     ToggleLang,
+    /// Switch interface language from settings without leaving the screen.
+    SettingsLang,
+    /// Pause or resume notifications from settings.
+    SettingsPause,
+    /// Open the timezone selector.
+    TimezonePicker,
+    /// Set the display UTC offset in minutes.
+    SetTimezone(i64),
+    /// Prompt to edit quiet hours.
+    EditQuietHours,
+    /// Prompt to edit the subscription poll interval.
+    EditSubInterval,
+    /// Prompt to edit the tracker interval.
+    EditTrackInterval,
+    /// Prompt to edit tracked pages per forum.
+    EditTrackPages,
+    /// Prompt to edit the bumper check interval.
+    EditBumpInterval,
     /// Explicitly select interface language during onboarding.
     SetLang(Lang),
     /// Dismiss the token memo and open the main menu.
@@ -77,18 +113,36 @@ impl Callback {
             Self::Top(forum_id) => format!("top:{forum_id}"),
             Self::RecentBumps(forum_id) => format!("bumps:{forum_id}"),
             Self::Subscriptions => "subs".to_owned(),
+            Self::SubscriptionList => "slist".to_owned(),
+            Self::SubscriptionDetail(thread_id) => format!("sub:{thread_id}"),
+            Self::SubscriptionAddStart => "sadd".to_owned(),
+            Self::ToggleSubscriptionReplies(thread_id) => format!("srep:{thread_id}"),
+            Self::ToggleSubscriptionBumps(thread_id) => format!("sbump:{thread_id}"),
             Self::ToggleWatch(thread_id) => format!("watch:{thread_id}"),
             Self::Forums => "forums".to_owned(),
+            Self::ForumList => "flist".to_owned(),
+            Self::ForumDetail(forum_id) => format!("forum:{forum_id}"),
+            Self::ForumAddStart => "fadd".to_owned(),
             Self::CycleForumAlert(forum_id) => format!("fal:{forum_id}"),
             Self::ToggleForumNew(forum_id) => format!("fnew:{forum_id}"),
             Self::RemoveForum(forum_id) => format!("fdel:{forum_id}"),
             Self::ConfirmRemoveForum(forum_id) => format!("fdel_ok:{forum_id}"),
+            Self::Help => "help".to_owned(),
             Self::ConfirmRemoveBumpThread(thread_id) => format!("bdel_ok:{thread_id}"),
             Self::ConfirmRemoveSubscription(thread_id) => format!("unsub_ok:{thread_id}"),
             Self::Settings => "settings".to_owned(),
             Self::Status => "status".to_owned(),
             Self::TogglePause => "pause".to_owned(),
+            Self::SettingsPause => "spause".to_owned(),
             Self::ToggleLang => "lang".to_owned(),
+            Self::SettingsLang => "slang".to_owned(),
+            Self::TimezonePicker => "tzlist".to_owned(),
+            Self::SetTimezone(offset_min) => format!("tz:{offset_min}"),
+            Self::EditQuietHours => "eqh".to_owned(),
+            Self::EditSubInterval => "esub".to_owned(),
+            Self::EditTrackInterval => "etrack".to_owned(),
+            Self::EditTrackPages => "epages".to_owned(),
+            Self::EditBumpInterval => "ebump".to_owned(),
             Self::SetLang(lang) => format!("lang:{}", lang.as_str()),
             Self::OnboardingDone => "onboard:ok".to_owned(),
             Self::TokenHelp => "tokhelp".to_owned(),
@@ -125,8 +179,17 @@ impl Callback {
             "top" => Self::Top(parse_id(arg)?),
             "bumps" => Self::RecentBumps(parse_id(arg)?),
             "subs" if arg.is_none() => Self::Subscriptions,
+            "slist" if arg.is_none() => Self::SubscriptionList,
+            "sub" => Self::SubscriptionDetail(parse_id(arg)?),
+            "sadd" if arg.is_none() => Self::SubscriptionAddStart,
+            "srep" => Self::ToggleSubscriptionReplies(parse_id(arg)?),
+            "sbump" => Self::ToggleSubscriptionBumps(parse_id(arg)?),
             "watch" => Self::ToggleWatch(parse_id(arg)?),
             "forums" if arg.is_none() => Self::Forums,
+            "flist" if arg.is_none() => Self::ForumList,
+            "forum" => Self::ForumDetail(parse_id(arg)?),
+            "fadd" if arg.is_none() => Self::ForumAddStart,
+            "help" if arg.is_none() => Self::Help,
             "fal" => Self::CycleForumAlert(parse_id(arg)?),
             "fnew" => Self::ToggleForumNew(parse_id(arg)?),
             "fdel" => Self::RemoveForum(parse_id(arg)?),
@@ -136,7 +199,25 @@ impl Callback {
             "settings" if arg.is_none() => Self::Settings,
             "status" if arg.is_none() => Self::Status,
             "pause" if arg.is_none() => Self::TogglePause,
+            "spause" if arg.is_none() => Self::SettingsPause,
             "lang" if arg.is_none() => Self::ToggleLang,
+            "slang" if arg.is_none() => Self::SettingsLang,
+            "tzlist" if arg.is_none() => Self::TimezonePicker,
+            "tz" => {
+                let offset = arg
+                    .ok_or(CallbackError)?
+                    .parse::<i64>()
+                    .map_err(|_| CallbackError)?;
+                if !(-720..=840).contains(&offset) {
+                    return Err(CallbackError);
+                }
+                Self::SetTimezone(offset)
+            }
+            "eqh" if arg.is_none() => Self::EditQuietHours,
+            "esub" if arg.is_none() => Self::EditSubInterval,
+            "etrack" if arg.is_none() => Self::EditTrackInterval,
+            "epages" if arg.is_none() => Self::EditTrackPages,
+            "ebump" if arg.is_none() => Self::EditBumpInterval,
             "lang" => {
                 Self::SetLang(Lang::parse(arg.unwrap_or_default()).map_err(|_| CallbackError)?)
             }

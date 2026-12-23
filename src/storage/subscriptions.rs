@@ -95,6 +95,23 @@ impl Database {
         .await?)
     }
 
+    /// Update watched events for an existing subscription.
+    pub async fn set_subscription_events(
+        &self,
+        thread_id: i64,
+        events: WatchEvents,
+    ) -> StorageResult<bool> {
+        let result = sqlx::query(
+            "UPDATE subscriptions SET watch_replies = ?, watch_bumps = ? WHERE thread_id = ?",
+        )
+        .bind(i64::from(events.replies))
+        .bind(i64::from(events.bumps))
+        .bind(thread_id)
+        .execute(self.pool())
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Subscriptions whose polling interval has elapsed, least recently polled first.
     pub async fn due_subscriptions(
         &self,
