@@ -4,6 +4,8 @@ Self-hosted Telegram bot for the Lolzteam forum written in Rust. Single owner, s
 
 ![lolz-bot-rs overview](docs/media/overview-en-dark.png)
 
+More screenshots live in `docs/media/`: every view sheet in RU and EN, dark and light modes, and the three preview color themes (blue default, orange, green).
+
 ## Features
 
 - **Auto-bump**: reads `bump.next_available_time` from `GET /threads/{id}` and calls `POST /threads/{id}/bump` only when `bump.can == true`. After a bump it resolves the new listing position, so notifications show `#current ← #previous` (or `#current`).
