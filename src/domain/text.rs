@@ -139,24 +139,3 @@ pub fn format_duration(seconds: Option<i64>, lang: super::i18n::Lang) -> String 
         format!("{rem_mins}{m}")
     }
 }
-
-/// Estimate a bump tier label from an observed interval in seconds.
-#[must_use]
-pub fn guess_cooldown_label(interval_sec: Option<i64>, lang: super::i18n::Lang) -> String {
-    let Some(interval) = interval_sec.filter(|value| *value > 0) else {
-        return "?".to_owned();
-    };
-    let h = lang.pick("ч", "h");
-    let hours = interval as f64 / 3600.0;
-    if hours <= 13.5 {
-        format!("~12{h}")
-    } else if hours <= 20.0 {
-        format!("~18{h}")
-    } else if hours <= 38.0 {
-        format!("~36{h}")
-    } else if hours <= 52.0 {
-        format!("~48{h}")
-    } else {
-        format!("~{}{h}", hours.round() as i64)
-    }
-}

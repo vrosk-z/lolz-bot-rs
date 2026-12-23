@@ -8,7 +8,7 @@ use lolz_bot::domain::settings::{
 };
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::text::{
-    format_duration, guess_cooldown_label, html_attr_escape, html_escape, snippet, truncate_chars,
+    format_duration, html_attr_escape, html_escape, snippet, truncate_chars,
 };
 use lolz_bot::domain::thread_ref::{canonical_thread_url, parse_thread_ref, ThreadRefError};
 use lolz_bot::domain::ThreadId;
@@ -76,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..22, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..25, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
             1 => Callback::Positions,
@@ -99,7 +99,10 @@ proptest! {
             18 => Callback::BumpConfirm(id),
             19 => Callback::BumpNow(id),
             20 => Callback::RemoveBumpThread(id),
-            _ => Callback::OnboardingDone,
+            21 => Callback::OnboardingDone,
+            22 => Callback::ConfirmRemoveForum(id),
+            23 => Callback::ConfirmRemoveBumpThread(id),
+            _ => Callback::ConfirmRemoveSubscription(id),
         };
         let encoded = callback.encode();
         prop_assert!(encoded.len() <= 64);
@@ -323,9 +326,6 @@ fn text_helpers_handle_unicode_and_html() {
     assert_eq!(format_duration(Some(90_000), Lang::Ru), "1д 1ч");
     assert_eq!(format_duration(Some(65_100), Lang::En), "18h 05m");
     assert_eq!(format_duration(None, Lang::Ru), "-");
-    assert_eq!(guess_cooldown_label(Some(18 * 3600), Lang::Ru), "~18ч");
-    assert_eq!(guess_cooldown_label(Some(12 * 3600), Lang::En), "~12h");
-    assert_eq!(guess_cooldown_label(None, Lang::En), "?");
     assert_eq!(normalize_setting(KEY_LANG, "EN").expect("en"), "en");
     assert!(normalize_setting(KEY_LANG, "de").is_err());
 }

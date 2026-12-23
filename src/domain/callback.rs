@@ -27,6 +27,12 @@ pub enum Callback {
     ToggleForumNew(i64),
     /// Remove a tracked forum.
     RemoveForum(i64),
+    /// Confirm removing a tracked forum.
+    ConfirmRemoveForum(i64),
+    /// Confirm removing an auto-bump thread.
+    ConfirmRemoveBumpThread(i64),
+    /// Confirm unwatching a subscribed thread.
+    ConfirmRemoveSubscription(i64),
     /// Show settings.
     Settings,
     /// Show service status.
@@ -66,6 +72,9 @@ impl Callback {
             Self::CycleForumAlert(forum_id) => format!("fal:{forum_id}"),
             Self::ToggleForumNew(forum_id) => format!("fnew:{forum_id}"),
             Self::RemoveForum(forum_id) => format!("fdel:{forum_id}"),
+            Self::ConfirmRemoveForum(forum_id) => format!("fdel_ok:{forum_id}"),
+            Self::ConfirmRemoveBumpThread(thread_id) => format!("bdel_ok:{thread_id}"),
+            Self::ConfirmRemoveSubscription(thread_id) => format!("unsub_ok:{thread_id}"),
             Self::Settings => "settings".to_owned(),
             Self::Status => "status".to_owned(),
             Self::TogglePause => "pause".to_owned(),
@@ -106,6 +115,9 @@ impl Callback {
             "fal" => Self::CycleForumAlert(parse_id(arg)?),
             "fnew" => Self::ToggleForumNew(parse_id(arg)?),
             "fdel" => Self::RemoveForum(parse_id(arg)?),
+            "fdel_ok" => Self::ConfirmRemoveForum(parse_id(arg)?),
+            "bdel_ok" => Self::ConfirmRemoveBumpThread(parse_id(arg)?),
+            "unsub_ok" => Self::ConfirmRemoveSubscription(parse_id(arg)?),
             "settings" if arg.is_none() => Self::Settings,
             "status" if arg.is_none() => Self::Status,
             "pause" if arg.is_none() => Self::TogglePause,

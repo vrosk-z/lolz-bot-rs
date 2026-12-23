@@ -8,8 +8,7 @@ use crate::domain::i18n::Lang;
 use crate::domain::settings::QuietHours;
 use crate::domain::subscription::WatchEvents;
 use crate::domain::text::{
-    format_duration, guess_cooldown_label, html_attr_escape, html_escape, html_escape_limited,
-    truncate_chars,
+    format_duration, html_attr_escape, html_escape, html_escape_limited, truncate_chars,
 };
 use crate::domain::thread::ThreadInfo;
 use crate::storage::analytics::{RecentBump, TopBumper};
@@ -23,7 +22,7 @@ use crate::telegram::markup::{
     success_callback_button, url_button,
 };
 
-use super::time::{fmt_datetime_msk, fmt_hm_msk, fmt_short_msk};
+use super::time::fmt_datetime;
 
 const COLLAPSE_CHARS: usize = 360;
 const COLLAPSE_LINES: usize = 6;
@@ -217,11 +216,7 @@ fn render_post_block(text: &str, lang: Lang, max_escaped_utf16: usize) -> String
 fn format_cooldown(view: &BumpThreadView, now: i64, lang: Lang) -> String {
     match view.next_available_at {
         Some(available_at) if available_at > now => {
-            let remaining = format_duration(Some(available_at - now), lang);
-            format!(
-                "<code>{}</code> ({remaining})",
-                fmt_datetime_msk(Some(available_at))
-            )
+            format!("<code>{}</code>", fmt_datetime(Some(available_at)))
         }
         Some(_) => format!("<b>{}</b>", lang.pick("готов сейчас", "ready now")),
         None => lang.pick("проверяется", "checking").to_owned(),
@@ -282,13 +277,13 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                 ),
                 (
                     lang.pick("Время", "Time"),
-                    format!("<code>{}</code>", fmt_datetime_msk(Some(*bump_ts))),
+                    format!("<code>{}</code>", fmt_datetime(Some(*bump_ts))),
                 ),
             ];
             if let Some(next) = next_available_at {
                 rows.push((
                     lang.pick("Следующий бамп", "Next bump"),
-                    format!("<code>{}</code>", fmt_datetime_msk(Some(*next))),
+                    format!("<code>{}</code>", fmt_datetime(Some(*next))),
                 ));
             }
             rows.push(("ID", format!("<code>{thread_id}</code>")));
@@ -300,7 +295,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             );
             RenderedView::with_keyboard(
                 html,
-                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
+                keyboard(vec![vec![
+                    open_thread_btn(view_url.clone(), lang),
+                    menu_btn(lang),
+                ]]),
             )
         }
         EventPayload::DetectedBump {
@@ -333,7 +331,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                 ),
                 (
                     lang.pick("Время", "Time"),
-                    format!("<code>{}</code>", fmt_hm_msk(Some(*bump_ts))),
+                    format!("<code>{}</code>", fmt_datetime(Some(*bump_ts))),
                 ),
                 (
                     lang.pick("Позиция", "Position"),
@@ -343,11 +341,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             if let Some(interval) = interval_sec.filter(|value| *value > 60) {
                 rows.push((
                     lang.pick("Интервал", "Interval"),
-                    format!(
-                        "<code>{}</code> ({})",
-                        format_duration(Some(interval), lang),
-                        guess_cooldown_label(Some(interval), lang)
-                    ),
+                    format!("<code>{}</code>", format_duration(Some(interval), lang)),
                 ));
             }
             if !*own {
@@ -365,7 +359,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             );
             RenderedView::with_keyboard(
                 html,
-                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
+                keyboard(vec![vec![
+                    open_thread_btn(view_url.clone(), lang),
+                    menu_btn(lang),
+                ]]),
             )
         }
         EventPayload::ThreadBumped {
@@ -384,7 +381,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                 ),
                 (
                     lang.pick("Время", "Time"),
-                    format!("<code>{}</code>", fmt_hm_msk(Some(*bump_ts))),
+                    format!("<code>{}</code>", fmt_datetime(Some(*bump_ts))),
                 ),
                 ("ID", format!("<code>{thread_id}</code>")),
             ];
@@ -396,7 +393,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             );
             RenderedView::with_keyboard(
                 html,
-                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
+                keyboard(vec![vec![
+                    open_thread_btn(view_url.clone(), lang),
+                    menu_btn(lang),
+                ]]),
             )
         }
         EventPayload::NewReplies {
@@ -416,7 +416,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                         "<p>{}: <b>{}</b> · <code>{}</code></p>",
                         lang.pick("Автор", "Author"),
                         html_escape(&post.username),
-                        fmt_short_msk(Some(post.post_date))
+                        fmt_datetime(Some(post.post_date))
                     );
                     if post.text.trim().is_empty() {
                         meta
@@ -449,7 +449,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                         let summary = format!(
                             "{} · {}",
                             html_escape(&post.username),
-                            fmt_short_msk(Some(post.post_date))
+                            fmt_datetime(Some(post.post_date))
                         );
                         format!(
                             "<details><summary>{summary}</summary><blockquote>{}</blockquote></details>",
@@ -463,7 +463,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             let html = format!("{header}{body}");
             RenderedView::with_keyboard(
                 html,
-                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
+                keyboard(vec![vec![
+                    open_thread_btn(view_url.clone(), lang),
+                    menu_btn(lang),
+                ]]),
             )
         }
         EventPayload::NewThread {
@@ -482,7 +485,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                 title_link(title, view_url),
                 lang.pick("Автор", "Author"),
                 html_escape(username),
-                fmt_hm_msk(Some(*created_at))
+                fmt_datetime(Some(*created_at))
             );
             let html = if text.trim().is_empty() {
                 header
@@ -492,7 +495,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             };
             RenderedView::with_keyboard(
                 html,
-                keyboard(vec![vec![open_thread_btn(view_url.clone(), lang)]]),
+                keyboard(vec![vec![
+                    open_thread_btn(view_url.clone(), lang),
+                    menu_btn(lang),
+                ]]),
             )
         }
     }
@@ -554,7 +560,7 @@ pub fn render_menu(data: &MenuData, now: i64) -> RenderedView {
         updated.push(format!(
             "{} <code>{}</code>",
             lang.pick("трекер", "tracker"),
-            fmt_short_msk(Some(track_at))
+            fmt_datetime(Some(track_at))
         ));
     }
     if data.subscriptions > 0 {
@@ -562,7 +568,7 @@ pub fn render_menu(data: &MenuData, now: i64) -> RenderedView {
             updated.push(format!(
                 "{} <code>{}</code>",
                 lang.pick("подписки", "poller"),
-                fmt_short_msk(Some(poll_at))
+                fmt_datetime(Some(poll_at))
             ));
         }
     }
@@ -655,7 +661,7 @@ pub fn render_positions(data: &MenuData, now: i64) -> RenderedView {
                 format!(
                     "<tr><td>{heading}</td><td><b>{}</b></td><td><code>{}</code></td><td>{}</td></tr>",
                     format_position(view.pos, lang),
-                    fmt_short_msk(view.last_bump_at),
+                    fmt_datetime(view.last_bump_at),
                     format_cooldown(view, now, lang)
                 )
             })
@@ -716,13 +722,7 @@ pub fn render_top(
                 });
                 let cooldown = interval.map_or_else(
                     || "-".to_owned(),
-                    |seconds| {
-                        format!(
-                            "{} ({})",
-                            format_duration(Some(seconds), lang),
-                            guess_cooldown_label(Some(seconds), lang)
-                        )
-                    },
+                    |seconds| format_duration(Some(seconds), lang),
                 );
                 let position = row
                     .best_pos
@@ -733,7 +733,7 @@ pub fn render_top(
                     html_escape(&row.username),
                     row.bump_count,
                     cooldown,
-                    fmt_short_msk(Some(row.last_bump_ts))
+                    fmt_datetime(Some(row.last_bump_ts))
                 )
             })
             .collect::<Vec<_>>()
@@ -804,17 +804,11 @@ pub fn render_recent_bumps(
                     .filter(|value| *value > 60)
                     .map_or_else(
                         || "-".to_owned(),
-                        |value| {
-                            format!(
-                                "{} ({})",
-                                format_duration(Some(value), lang),
-                                guess_cooldown_label(Some(value), lang)
-                            )
-                        },
+                        |value| format_duration(Some(value), lang),
                     );
                 format!(
                     "<tr><td><code>{}</code></td><td><b>{}</b></td><td>{pos}</td><td><code>{interval}</code></td></tr>",
-                    fmt_short_msk(Some(row.bump_ts)),
+                    fmt_datetime(Some(row.bump_ts)),
                     html_escape(&row.username),
                 )
             })
@@ -1112,6 +1106,99 @@ pub fn render_bump_list(threads: &[BumpThreadView], now: i64, lang: Lang) -> Ren
     RenderedView::with_keyboard(html, keyboard(rows))
 }
 
+/// Confirmation view for destructive actions.
+fn render_confirm(
+    question: String,
+    confirm: Callback,
+    cancel: Callback,
+    lang: Lang,
+) -> RenderedView {
+    let html = format!(
+        "<h3>{}</h3><p>{}</p>",
+        lang.pick("Подтвердите действие", "Confirm action"),
+        html_escape(&question)
+    );
+    let rows = vec![vec![
+        danger_callback_button(
+            lang.pick("Да, подтвердить", "Yes, confirm"),
+            confirm.encode(),
+        ),
+        callback_button(lang.pick("Отмена", "Cancel"), cancel.encode()),
+    ]];
+    RenderedView::with_keyboard(html, keyboard(rows))
+}
+
+fn confirm_subject(
+    title: Option<&str>,
+    kind_ru: &str,
+    kind_en: &str,
+    id: i64,
+    lang: Lang,
+) -> String {
+    match title.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(title) => format!("«{}» ({id})", truncate_chars(title, 42)),
+        None => format!("{} {id}", lang.pick(kind_ru, kind_en)),
+    }
+}
+
+/// Confirmation before removing a tracked forum.
+#[must_use]
+pub fn render_remove_forum_confirm(
+    forum: Option<&TrackedForum>,
+    forum_id: i64,
+    lang: Lang,
+) -> RenderedView {
+    let subject = confirm_subject(
+        forum.map(|value| value.title.as_str()),
+        "раздел",
+        "forum",
+        forum_id,
+        lang,
+    );
+    let question = match lang {
+        Lang::Ru => format!("Удалить раздел {subject} из отслеживания?"),
+        Lang::En => format!("Remove forum {subject} from tracking?"),
+    };
+    render_confirm(
+        question,
+        Callback::ConfirmRemoveForum(forum_id),
+        Callback::Forums,
+        lang,
+    )
+}
+
+/// Confirmation before removing an auto-bump thread.
+#[must_use]
+pub fn render_remove_bump_confirm(title: Option<&str>, thread_id: i64, lang: Lang) -> RenderedView {
+    let subject = confirm_subject(title, "тема", "thread", thread_id, lang);
+    let question = match lang {
+        Lang::Ru => format!("Убрать тему {subject} из автобампера?"),
+        Lang::En => format!("Remove thread {subject} from auto-bump?"),
+    };
+    render_confirm(
+        question,
+        Callback::ConfirmRemoveBumpThread(thread_id),
+        Callback::BumpList,
+        lang,
+    )
+}
+
+/// Confirmation before unwatching a subscribed thread.
+#[must_use]
+pub fn render_unwatch_confirm(title: Option<&str>, thread_id: i64, lang: Lang) -> RenderedView {
+    let subject = confirm_subject(title, "тема", "thread", thread_id, lang);
+    let question = match lang {
+        Lang::Ru => format!("Отписаться от темы {subject}?"),
+        Lang::En => format!("Unwatch thread {subject}?"),
+    };
+    render_confirm(
+        question,
+        Callback::ConfirmRemoveSubscription(thread_id),
+        Callback::Subscriptions,
+        lang,
+    )
+}
+
 /// Service status view.
 #[must_use]
 pub fn render_status(data: &StatusData) -> RenderedView {
@@ -1162,11 +1249,11 @@ pub fn render_status(data: &StatusData) -> RenderedView {
         ("TG offset", format!("<code>{}</code>", data.tg_offset)),
         (
             lang.pick("Трекер", "Tracker"),
-            format!("<code>{}</code>", fmt_datetime_msk(data.last_track_at)),
+            format!("<code>{}</code>", fmt_datetime(data.last_track_at)),
         ),
         (
             lang.pick("Опрос подписок", "Poller"),
-            format!("<code>{}</code>", fmt_datetime_msk(data.last_poll_at)),
+            format!("<code>{}</code>", fmt_datetime(data.last_poll_at)),
         ),
         (
             lang.pick("Ошибка трекера", "Tracker error"),
@@ -1224,21 +1311,15 @@ pub fn render_thread_card(card: &ThreadCard, lang: Lang) -> RenderedView {
         ),
         (
             lang.pick("Создана", "Created"),
-            format!("<code>{}</code>", fmt_datetime_msk(Some(info.post_date))),
+            format!("<code>{}</code>", fmt_datetime(Some(info.post_date))),
         ),
         (
             lang.pick("Последний бамп", "Last bump"),
-            format!(
-                "<code>{}</code>",
-                fmt_datetime_msk(Some(info.last_bump_date))
-            ),
+            format!("<code>{}</code>", fmt_datetime(Some(info.last_bump_date))),
         ),
         (
             lang.pick("Последний пост", "Last post"),
-            format!(
-                "<code>{}</code>",
-                fmt_datetime_msk(Some(info.last_post_date))
-            ),
+            format!("<code>{}</code>", fmt_datetime(Some(info.last_post_date))),
         ),
     ];
     if card.forum_tracked {
@@ -1258,7 +1339,7 @@ pub fn render_thread_card(card: &ThreadCard, lang: Lang) -> RenderedView {
             format!("<b>{}</b>", lang.pick("доступен", "ready"))
         } else {
             match info.bump_next_available {
-                Some(next) => format!("<code>{}</code>", fmt_datetime_msk(Some(next))),
+                Some(next) => format!("<code>{}</code>", fmt_datetime(Some(next))),
                 None => lang.pick("недоступен", "unavailable").to_owned(),
             }
         };
@@ -1302,7 +1383,7 @@ pub fn render_bump_confirm(info: &ThreadInfo, lang: Lang) -> RenderedView {
         format!(
             "{} <code>{}</code>",
             lang.pick("доступен после", "available after"),
-            fmt_datetime_msk(Some(next))
+            fmt_datetime(Some(next))
         )
     } else {
         info.bump_error

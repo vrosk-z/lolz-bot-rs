@@ -6,8 +6,9 @@ use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::domain::thread::ThreadInfo;
 use lolz_bot::presentation::views::{
     render_bump_confirm, render_bump_list, render_event, render_forums, render_help, render_menu,
-    render_onboarding, render_positions, render_recent_bumps, render_settings, render_status,
-    render_subscriptions, render_thread_card, render_token_help, render_token_memo, render_top,
+    render_onboarding, render_positions, render_recent_bumps, render_remove_bump_confirm,
+    render_remove_forum_confirm, render_settings, render_status, render_subscriptions,
+    render_thread_card, render_token_help, render_token_memo, render_top, render_unwatch_confirm,
     BumpThreadView, MenuData, StatusData, SubscriptionView, ThreadCard,
 };
 use lolz_bot::storage::analytics::{RecentBump, TopBumper};
@@ -108,6 +109,13 @@ fn renders_own_bump_with_escaping_and_primary_button() {
         .expect("button");
     assert_eq!(button.url.as_deref(), Some("https://lolz.team/threads/10/"));
     assert_eq!(button.style, Some(ButtonStyle::Primary));
+    let menu_button = keyboard
+        .inline_keyboard
+        .first()
+        .expect("row")
+        .get(1)
+        .expect("menu button");
+    assert_eq!(menu_button.callback_data.as_deref(), Some("menu"));
 
     let en = render_event(&payload, Lang::En);
     assert!(en.text.contains("Thread bumped"));
@@ -272,6 +280,8 @@ fn renders_menu_and_positions_in_both_languages() {
     let now = 1_700_000_000;
     let menu_ru = render_menu(&sample_menu(Lang::Ru, false), now);
     assert!(menu_ru.text.contains("работает"));
+    assert!(!menu_ru.text.contains("MSK"));
+    assert!(!menu_ru.text.contains(" (~"));
     assert!(menu_ru.text.contains("<table>"));
     let menu_en = render_menu(&sample_menu(Lang::En, true), now);
     assert!(menu_en.text.contains("paused"));
@@ -312,6 +322,8 @@ fn renders_analytics_tables() {
     assert!(top.text.contains("<table>"));
     assert!(top.text.contains("Free dev (1039)"));
     assert!(top.text.contains("18h 00m"));
+    assert!(!top.text.contains("~18h"));
+    assert!(!top.text.contains("MSK"));
 
     let recent = render_recent_bumps(
         1039,
@@ -331,6 +343,42 @@ fn renders_analytics_tables() {
         Lang::Ru,
     );
     assert!(recent.text.contains("#1 ← #4"));
+    assert!(!recent.text.contains("~12h"));
+    assert!(!recent.text.contains("MSK"));
+}
+
+#[test]
+fn destructive_actions_render_confirmation_with_cancel() {
+    let bump_confirm = render_remove_bump_confirm(Some("My thread"), 101, Lang::Ru);
+    assert!(bump_confirm.text.contains("Убрать тему «My thread» (101)"));
+    let kb = bump_confirm.keyboard.expect("kb");
+    assert_eq!(
+        kb.inline_keyboard[0][0].callback_data.as_deref(),
+        Some("bdel_ok:101")
+    );
+    assert_eq!(kb.inline_keyboard[0][0].style, Some(ButtonStyle::Danger));
+    assert_eq!(
+        kb.inline_keyboard[0][1].callback_data.as_deref(),
+        Some("bumps_my")
+    );
+
+    let forum_confirm = render_remove_forum_confirm(None, 1039, Lang::En);
+    assert!(forum_confirm.text.contains("forum 1039"));
+    assert_eq!(
+        forum_confirm.keyboard.expect("kb").inline_keyboard[0][0]
+            .callback_data
+            .as_deref(),
+        Some("fdel_ok:1039")
+    );
+
+    let unwatch = render_unwatch_confirm(Some("Thread"), 55, Lang::En);
+    assert!(unwatch.text.contains("Unwatch thread «Thread»"));
+    assert_eq!(
+        unwatch.keyboard.expect("kb").inline_keyboard[0][1]
+            .callback_data
+            .as_deref(),
+        Some("subs")
+    );
 }
 
 #[test]

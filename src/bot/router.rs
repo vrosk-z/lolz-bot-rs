@@ -18,11 +18,12 @@ use crate::domain::text::{html_escape, truncate_chars};
 use crate::domain::thread::ThreadInfo;
 use crate::domain::thread_ref::{parse_thread_ref, ThreadRefError};
 use crate::jobs::bumper::{manual_bump, ManualBumpOutcome};
-use crate::presentation::time::fmt_datetime_msk;
+use crate::presentation::time::fmt_datetime;
 use crate::presentation::views::{
     render_bump_confirm, render_bump_list, render_forums, render_help, render_menu,
-    render_onboarding, render_positions, render_recent_bumps, render_settings, render_status,
-    render_subscriptions, render_thread_card, render_token_help, render_token_memo, render_top,
+    render_onboarding, render_positions, render_recent_bumps, render_remove_bump_confirm,
+    render_remove_forum_confirm, render_settings, render_status, render_subscriptions,
+    render_thread_card, render_token_help, render_token_memo, render_top, render_unwatch_confirm,
     BumpThreadView, MenuData, RenderedView, StatusData, SubscriptionView, ThreadCard,
 };
 use crate::storage::state::{
@@ -894,7 +895,7 @@ async fn handle_bump_command(
                 format!(
                     "{} {}",
                     lang.pick("следующий бамп после", "next bump after"),
-                    fmt_datetime_msk(Some(next))
+                    fmt_datetime(Some(next))
                 )
             } else {
                 lang.pick("состояние бампа пока неизвестно", "bump state unknown")
@@ -992,7 +993,7 @@ fn render_not_due(info: &ThreadInfo, lang: Lang) -> RenderedView {
         format!(
             "{} <code>{}</code>",
             lang.pick("КД до", "Cooldown until"),
-            fmt_datetime_msk(Some(next))
+            fmt_datetime(Some(next))
         )
     } else if let Some(error) = &info.bump_error {
         html_escape(&truncate_chars(error, 160))
@@ -1226,7 +1227,18 @@ async fn dispatch_callback(
         }
         Callback::ToggleWatch(thread_id) => {
             if ctx.db.get_subscription(thread_id).await?.is_some() {
-                ctx.db.remove_subscription(thread_id).await?;
+                let title = ctx
+                    .db
+                    .get_thread(thread_id)
+                    .await?
+                    .map(|record| record.title);
+                show_view(
+                    ctx,
+                    target,
+                    render_unwatch_confirm(title.as_deref(), thread_id, lang),
+                )
+                .await;
+                return Ok(());
             } else {
                 match ctx.lolz.get_thread(thread_id).await {
                     Ok(dto) => {
@@ -1285,6 +1297,11 @@ async fn dispatch_callback(
             let views = load_subscription_views(ctx).await?;
             show_view(ctx, target, render_subscriptions(&views, lang)).await;
         }
+        Callback::ConfirmRemoveSubscription(thread_id) => {
+            ctx.db.remove_subscription(thread_id).await?;
+            let views = load_subscription_views(ctx).await?;
+            show_view(ctx, target, render_subscriptions(&views, lang)).await;
+        }
         Callback::Forums => {
             let forums = ctx.db.list_forums().await?;
             show_view(ctx, target, render_forums(&forums, lang)).await;
@@ -1307,6 +1324,15 @@ async fn dispatch_callback(
             show_view(ctx, target, render_forums(&forums, lang)).await;
         }
         Callback::RemoveForum(forum_id) => {
+            let forum = ctx.db.get_forum(forum_id).await?;
+            show_view(
+                ctx,
+                target,
+                render_remove_forum_confirm(forum.as_ref(), forum_id, lang),
+            )
+            .await;
+        }
+        Callback::ConfirmRemoveForum(forum_id) => {
             ctx.db.remove_forum(forum_id).await?;
             let forums = ctx.db.list_forums().await?;
             show_view(ctx, target, render_forums(&forums, lang)).await;
@@ -1397,6 +1423,19 @@ async fn dispatch_callback(
             show_view(ctx, target, view).await;
         }
         Callback::RemoveBumpThread(thread_id) => {
+            let title = ctx
+                .db
+                .get_thread(thread_id)
+                .await?
+                .map(|record| record.title);
+            show_view(
+                ctx,
+                target,
+                render_remove_bump_confirm(title.as_deref(), thread_id, lang),
+            )
+            .await;
+        }
+        Callback::ConfirmRemoveBumpThread(thread_id) => {
             ctx.db.remove_bump_thread(thread_id).await?;
             let views = load_bump_views(ctx).await?;
             show_view(ctx, target, render_bump_list(&views, now, lang)).await;
