@@ -21,7 +21,7 @@ use crate::domain::text::{html_escape, truncate_chars};
 use crate::domain::thread::ThreadInfo;
 use crate::domain::thread_ref::{parse_thread_ref, ThreadRefError};
 use crate::jobs::bumper::{manual_bump, ManualBumpOutcome};
-use crate::presentation::time::fmt_datetime;
+use crate::presentation::time::fmt_datetime_tag;
 use crate::presentation::views::{
     render_bump_add_prompt, render_bump_confirm, render_bump_hub, render_bump_thread_detail,
     render_bump_threads_list, render_event, render_forum_add_prompt, render_forum_detail,
@@ -1298,7 +1298,7 @@ async fn handle_bump_command(
                 format!(
                     "{} {}",
                     lang.pick("следующий бамп после", "next bump after"),
-                    fmt_datetime(Some(next), offset_min)
+                    fmt_datetime_tag(Some(next), offset_min)
                 )
             } else {
                 lang.pick("состояние бампа пока неизвестно", "bump state unknown")
@@ -1396,7 +1396,7 @@ fn render_not_due(info: &ThreadInfo, lang: Lang, offset_min: i64) -> RenderedVie
         format!(
             "{} <code>{}</code>",
             lang.pick("КД до", "Cooldown until"),
-            fmt_datetime(Some(next), offset_min)
+            fmt_datetime_tag(Some(next), offset_min)
         )
     } else if let Some(error) = &info.bump_error {
         html_escape(&truncate_chars(error, 160))

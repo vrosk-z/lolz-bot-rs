@@ -22,7 +22,7 @@ use crate::telegram::markup::{
     primary_callback_button, success_callback_button, url_button,
 };
 
-use super::time::{fmt_datetime, format_utc_offset};
+use super::time::{fmt_datetime_tag, format_utc_offset};
 
 const COLLAPSE_CHARS: usize = 360;
 const COLLAPSE_LINES: usize = 6;
@@ -223,7 +223,7 @@ fn format_cooldown(view: &BumpThreadView, now: i64, lang: Lang, offset_min: i64)
         Some(available_at) if available_at > now => {
             format!(
                 "<code>{}</code>",
-                fmt_datetime(Some(available_at), offset_min)
+                fmt_datetime_tag(Some(available_at), offset_min)
             )
         }
         Some(_) => format!("<b>{}</b>", lang.pick("готов сейчас", "ready now")),
@@ -278,13 +278,16 @@ pub fn render_event(payload: &EventPayload, lang: Lang, offset_min: i64) -> Rend
                 ),
                 (
                     lang.pick("Время", "Time"),
-                    format!("<code>{}</code>", fmt_datetime(Some(*bump_ts), offset_min)),
+                    format!(
+                        "<code>{}</code>",
+                        fmt_datetime_tag(Some(*bump_ts), offset_min)
+                    ),
                 ),
             ];
             if let Some(next) = next_available_at {
                 rows.push((
                     lang.pick("Следующий бамп", "Next bump"),
-                    format!("<code>{}</code>", fmt_datetime(Some(*next), offset_min)),
+                    format!("<code>{}</code>", fmt_datetime_tag(Some(*next), offset_min)),
                 ));
             }
             rows.push(("ID", format!("<code>{thread_id}</code>")));
@@ -332,7 +335,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang, offset_min: i64) -> Rend
                 ),
                 (
                     lang.pick("Время", "Time"),
-                    format!("<code>{}</code>", fmt_datetime(Some(*bump_ts), offset_min)),
+                    format!(
+                        "<code>{}</code>",
+                        fmt_datetime_tag(Some(*bump_ts), offset_min)
+                    ),
                 ),
                 (
                     lang.pick("Позиция", "Position"),
@@ -382,7 +388,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang, offset_min: i64) -> Rend
                 ),
                 (
                     lang.pick("Время", "Time"),
-                    format!("<code>{}</code>", fmt_datetime(Some(*bump_ts), offset_min)),
+                    format!(
+                        "<code>{}</code>",
+                        fmt_datetime_tag(Some(*bump_ts), offset_min)
+                    ),
                 ),
                 ("ID", format!("<code>{thread_id}</code>")),
             ];
@@ -417,7 +426,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang, offset_min: i64) -> Rend
                         "<p>{}: <b>{}</b> · <code>{}</code></p>",
                         lang.pick("Автор", "Author"),
                         html_escape(&post.username),
-                        fmt_datetime(Some(post.post_date), offset_min)
+                        fmt_datetime_tag(Some(post.post_date), offset_min)
                     );
                     if post.text.trim().is_empty() {
                         meta
@@ -450,7 +459,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang, offset_min: i64) -> Rend
                         let summary = format!(
                             "{} · {}",
                             html_escape(&post.username),
-                            fmt_datetime(Some(post.post_date), offset_min)
+                            fmt_datetime_tag(Some(post.post_date), offset_min)
                         );
                         format!(
                             "<details><summary>{summary}</summary><blockquote>{}</blockquote></details>",
@@ -486,7 +495,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang, offset_min: i64) -> Rend
                 title_link(title, view_url),
                 lang.pick("Автор", "Author"),
                 html_escape(username),
-                fmt_datetime(Some(*created_at), offset_min)
+                fmt_datetime_tag(Some(*created_at), offset_min)
             );
             let html = if text.trim().is_empty() {
                 header
@@ -589,7 +598,7 @@ pub fn render_positions(data: &MenuData, now: i64) -> RenderedView {
                 format!(
                     "<tr><td>{heading}</td><td><b>{}</b></td><td><code>{}</code></td><td>{}</td></tr>",
                     format_position(view.pos, lang),
-                    fmt_datetime(view.last_bump_at, offset_min),
+                    fmt_datetime_tag(view.last_bump_at, offset_min),
                     format_cooldown(view, now, lang, offset_min)
                 )
             })
@@ -662,7 +671,7 @@ pub fn render_top(
                     html_escape(&row.username),
                     row.bump_count,
                     cooldown,
-                    fmt_datetime(Some(row.last_bump_ts), offset_min)
+                    fmt_datetime_tag(Some(row.last_bump_ts), offset_min)
                 )
             })
             .collect::<Vec<_>>()
@@ -746,7 +755,7 @@ pub fn render_recent_bumps(
                 };
                 format!(
                     "<tr><td><code>{}</code></td><td>{thread_title}</td><td><b>{}</b></td><td>{pos}</td><td><code>{interval}</code></td></tr>",
-                    fmt_datetime(Some(row.bump_ts), offset_min),
+                    fmt_datetime_tag(Some(row.bump_ts), offset_min),
                     html_escape(&row.username),
                 )
             })
@@ -877,14 +886,14 @@ pub fn render_subscription_detail(
             lang.pick("Подписка с", "Watching since"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(Some(sub.created_at), offset_min)
+                fmt_datetime_tag(Some(sub.created_at), offset_min)
             ),
         ),
         (
             lang.pick("Последний опрос", "Last poll"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(sub.last_polled_at, offset_min)
+                fmt_datetime_tag(sub.last_polled_at, offset_min)
             ),
         ),
     ];
@@ -1375,7 +1384,7 @@ pub fn render_bump_hub(
         html.push_str(&format!(
             "<p>{}: <code>{}</code></p>",
             lang.pick("Ближайший бамп", "Next bump"),
-            fmt_datetime(Some(next), offset_min)
+            fmt_datetime_tag(Some(next), offset_min)
         ));
     }
     let kb = vec![
@@ -1469,7 +1478,7 @@ pub fn render_bump_thread_detail(
             lang.pick("Последний бамп", "Last bump"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(view.last_bump_at, offset_min)
+                fmt_datetime_tag(view.last_bump_at, offset_min)
             ),
         ),
         (
@@ -1697,14 +1706,14 @@ pub fn render_status(data: &StatusData) -> RenderedView {
             lang.pick("Трекер", "Tracker"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(data.last_track_at, offset_min)
+                fmt_datetime_tag(data.last_track_at, offset_min)
             ),
         ),
         (
             lang.pick("Опрос подписок", "Poller"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(data.last_poll_at, offset_min)
+                fmt_datetime_tag(data.last_poll_at, offset_min)
             ),
         ),
         (
@@ -1774,21 +1783,21 @@ pub fn render_thread_card(
             lang.pick("Создана", "Created"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(Some(info.post_date), offset_min)
+                fmt_datetime_tag(Some(info.post_date), offset_min)
             ),
         ),
         (
             lang.pick("Последний бамп", "Last bump"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(Some(info.last_bump_date), offset_min)
+                fmt_datetime_tag(Some(info.last_bump_date), offset_min)
             ),
         ),
         (
             lang.pick("Последний пост", "Last post"),
             format!(
                 "<code>{}</code>",
-                fmt_datetime(Some(info.last_post_date), offset_min)
+                fmt_datetime_tag(Some(info.last_post_date), offset_min)
             ),
         ),
     ];
@@ -1809,7 +1818,7 @@ pub fn render_thread_card(
             format!("<b>{}</b>", lang.pick("доступен", "ready"))
         } else {
             match info.bump_next_available {
-                Some(next) => format!("<code>{}</code>", fmt_datetime(Some(next), offset_min)),
+                Some(next) => format!("<code>{}</code>", fmt_datetime_tag(Some(next), offset_min)),
                 None => lang.pick("недоступен", "unavailable").to_owned(),
             }
         };
@@ -1853,7 +1862,7 @@ pub fn render_bump_confirm(info: &ThreadInfo, lang: Lang, offset_min: i64) -> Re
         format!(
             "{} <code>{}</code>",
             lang.pick("доступен после", "available after"),
-            fmt_datetime(Some(next), offset_min)
+            fmt_datetime_tag(Some(next), offset_min)
         )
     } else {
         info.bump_error
@@ -1947,6 +1956,11 @@ pub fn render_token_help(lang: Lang) -> RenderedView {
         ]
         .join(""),
     };
+    let mut html = html;
+    html.push_str(match lang {
+        Lang::Ru => "<p><tg-button type=\"copy_text\" text=\"lolz-bot check\">Копировать: проверка токена</tg-button> <tg-button type=\"copy_text\" text=\"systemctl restart lolz-bot.service\">Копировать: перезапуск</tg-button></p>",
+        Lang::En => "<p><tg-button type=\"copy_text\" text=\"lolz-bot check\">Copy: token check</tg-button> <tg-button type=\"copy_text\" text=\"systemctl restart lolz-bot.service\">Copy: restart</tg-button></p>",
+    });
     let rows = vec![
         vec![url_button(
             lang.pick(
