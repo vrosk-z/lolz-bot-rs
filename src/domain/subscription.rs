@@ -56,7 +56,7 @@ impl WatchEvents {
     #[must_use]
     pub const fn label(self, lang: super::i18n::Lang) -> &'static str {
         match (self.replies, self.bumps) {
-            (true, true) => lang.pick("ответы и бампы", "replies & bumps"),
+            (true, true) => lang.pick("ответы и бампы", "replies and bumps"),
             (true, false) => lang.pick("только ответы", "replies only"),
             (false, true) => lang.pick("только бампы", "bumps only"),
             (false, false) => lang.pick("ничего", "none"),
@@ -66,5 +66,5 @@ impl WatchEvents {
 
 /// Invalid subscription event selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("события: all, replies, bumps или их комбинация через запятую")]
+#[error("events must be all, replies, bumps, or a comma-separated combination")]
 pub struct WatchEventsError;

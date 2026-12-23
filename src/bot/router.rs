@@ -10,7 +10,7 @@ use crate::app::AppError;
 use crate::bot::commands::{parse_command, BumpAction, Command, ForumAction, SettingsAction};
 use crate::context::AppContext;
 use crate::domain::bump::is_bump_due;
-use crate::domain::callback::Callback;
+use crate::domain::callback::{Callback, DialogueTarget};
 use crate::domain::i18n::Lang;
 use crate::domain::settings::{
     parse_watch_events_or_all, AlertMode, DEFAULT_UTC_OFFSET_MIN, KEY_BUMP_POLL_INTERVAL, KEY_LANG,
@@ -21,12 +21,12 @@ use crate::domain::text::{html_escape, truncate_chars};
 use crate::domain::thread::ThreadInfo;
 use crate::domain::thread_ref::{parse_thread_ref, ThreadRefError};
 use crate::jobs::bumper::{manual_bump, ManualBumpOutcome};
-use crate::presentation::time::fmt_datetime_tag;
+use crate::presentation::time::fmt_datetime;
 use crate::presentation::views::{
     render_bump_add_prompt, render_bump_confirm, render_bump_hub, render_bump_thread_detail,
     render_bump_threads_list, render_event, render_forum_add_prompt, render_forum_detail,
     render_forum_list, render_forums, render_help_view, render_menu, render_onboarding,
-    render_positions, render_recent_bumps, render_remove_bump_confirm, render_remove_forum_confirm,
+    render_recent_bumps, render_remove_bump_confirm, render_remove_forum_confirm,
     render_setting_prompt, render_settings, render_status, render_subscription_add_prompt,
     render_subscription_detail, render_subscription_list, render_subscriptions, render_thread_card,
     render_timezone_picker, render_token_help, render_token_memo, render_top,
@@ -46,6 +46,11 @@ const DIALOGUE_BUMP_ADD: &str = "bump_add";
 const DIALOGUE_FORUM_ADD: &str = "forum_add";
 const DIALOGUE_SUB_ADD: &str = "sub_add";
 const DIALOGUE_SETTING_PREFIX: &str = "setting:";
+const RECENT_BUMP_DEDUP_SEC: i64 = 30;
+
+fn rate_limit_delay(retry_after: Option<u32>, backoff_secs: u64) -> u64 {
+    retry_after.map_or(backoff_secs, |secs| u64::from(secs.max(1)))
+}
 
 /// Run the Telegram long-polling loop until cancelled or the bot stops.
 pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<(), AppError> {
@@ -125,10 +130,13 @@ pub async fn run_bot(ctx: Arc<AppContext>, cancel: CancellationToken) -> Result<
                 return Err(AppError::Telegram(TelegramError::Conflict));
             }
             Err(TelegramError::RateLimited { retry_after }) => {
-                let delay = u64::from(retry_after.unwrap_or(1).clamp(1, 60));
+                let delay = rate_limit_delay(retry_after, backoff_secs);
                 tracing::warn!(delay, "telegram rate limited polling");
                 if !crate::jobs::cancellable_sleep(&cancel, delay).await {
                     return Ok(());
+                }
+                if retry_after.is_none() {
+                    backoff_secs = backoff_secs.saturating_mul(2).min(3600);
                 }
             }
             Err(TelegramError::Timeout) => {}
@@ -409,6 +417,15 @@ async fn reply_view(ctx: &AppContext, view: RenderedView) {
     }
 }
 
+fn with_input_error(mut view: RenderedView, error: &str, lang: Lang) -> RenderedView {
+    view.text.push_str(&format!(
+        "<p>{}: <code>{}</code></p>",
+        lang.pick("Ошибка", "Error"),
+        html_escape(error)
+    ));
+    view
+}
+
 async fn show_view(ctx: &AppContext, target: Option<(i64, i32)>, view: RenderedView) {
     if let Some((chat_id, message_id)) = target {
         match ctx
@@ -441,37 +458,15 @@ fn back_keyboard(lang: Lang) -> frankenstein::types::InlineKeyboardMarkup {
 async fn load_menu_data(ctx: &AppContext) -> Result<MenuData, StorageError> {
     let settings = ctx.db.runtime_settings().await?;
     let subscriptions = ctx.db.list_subscriptions().await?.len();
-    let forums = ctx.db.list_forums().await?;
-    let default_forum = forums.first().map(|forum| forum.forum_id);
+    let forums = ctx.db.list_forums().await?.len();
     let bump_threads = load_bump_views(ctx).await?;
-    let pending_events = ctx.db.pending_outbox_count().await?;
-    let last_poll_at = ctx.db.get_state_i64(STATE_LAST_POLL_AT).await?;
-    let last_track_at = ctx.db.get_state_i64(STATE_LAST_TRACK_AT).await?;
-    let last_error = first_error([
-        ctx.db.get_state(STATE_LAST_POLL_ERROR).await?,
-        ctx.db.get_state(STATE_LAST_TRACK_ERROR).await?,
-        ctx.db.get_state(STATE_LAST_BUMP_ERROR).await?,
-    ]);
     Ok(MenuData {
         paused: settings.paused,
         lang: settings.lang,
-        utc_offset_min: settings.utc_offset_min,
         subscriptions,
-        forums: forums.len(),
-        pending_events,
+        forums,
         bump_threads,
-        default_forum,
-        last_poll_at,
-        last_track_at,
-        last_error,
     })
-}
-
-fn first_error(errors: [Option<String>; 3]) -> Option<String> {
-    errors
-        .into_iter()
-        .flatten()
-        .find(|value| !value.trim().is_empty())
 }
 
 async fn load_status_data(ctx: &AppContext) -> Result<StatusData, StorageError> {
@@ -561,48 +556,37 @@ async fn load_bump_view(
 }
 
 async fn handle_bump_add_input(ctx: &AppContext, text: &str, now: i64, lang: Lang) {
+    let prompt = || render_bump_add_prompt(lang);
     let thread_id = match parse_ref(text, lang) {
         Ok(id) => id,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "{}: {}. {}",
-                    lang.pick("Не удалось распознать тему", "Invalid thread reference"),
-                    html_escape(&error),
-                    lang.pick(
-                        "Отправьте ссылку или ID ещё раз либо нажмите Отмена.",
-                        "Send the URL or ID again or tap Cancel."
-                    )
-                ),
-            )
-            .await;
+            reply_view(ctx, with_input_error(prompt(), &error, lang)).await;
             return;
         }
     };
     let dto = match ctx.lolz.get_thread(thread_id).await {
         Ok(dto) => dto,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "{}: {}",
-                    lang.pick("Не удалось получить тему", "Failed to fetch thread"),
-                    html_escape(&error.to_string())
-                ),
-            )
-            .await;
+            let message = format!(
+                "{}: {error}",
+                lang.pick("Не удалось получить тему", "Failed to fetch thread")
+            );
+            reply_view(ctx, with_input_error(prompt(), &message, lang)).await;
             return;
         }
     };
     let info = ThreadInfo::from(&dto);
     if let Err(error) = ctx.db.upsert_thread_meta(&info, now).await {
         tracing::warn!(%error, "failed to cache thread metadata");
-        reply_text(
+        reply_view(
             ctx,
-            lang.pick(
-                "Внутренняя ошибка базы данных. Подробности в логах.",
-                "Internal database error. Check logs.",
+            with_input_error(
+                prompt(),
+                lang.pick(
+                    "Внутренняя ошибка базы данных. Подробности в логах.",
+                    "Internal database error. Check logs.",
+                ),
+                lang,
             ),
         )
         .await;
@@ -610,11 +594,15 @@ async fn handle_bump_add_input(ctx: &AppContext, text: &str, now: i64, lang: Lan
     }
     if let Err(error) = ctx.db.add_bump_thread(thread_id, now).await {
         tracing::warn!(%error, "failed to add auto-bump thread");
-        reply_text(
+        reply_view(
             ctx,
-            lang.pick(
-                "Внутренняя ошибка базы данных. Подробности в логах.",
-                "Internal database error. Check logs.",
+            with_input_error(
+                prompt(),
+                lang.pick(
+                    "Внутренняя ошибка базы данных. Подробности в логах.",
+                    "Internal database error. Check logs.",
+                ),
+                lang,
             ),
         )
         .await;
@@ -653,15 +641,20 @@ async fn handle_bump_add_input(ctx: &AppContext, text: &str, now: i64, lang: Lan
 }
 
 async fn handle_forum_add_input(ctx: &AppContext, text: &str, now: i64, lang: Lang) {
+    let prompt = || render_forum_add_prompt(lang);
     let parsed = text.trim().parse::<i64>();
     let forum_id = match parsed {
         Ok(id) if id > 0 => id,
         _ => {
-            reply_text(
+            reply_view(
                 ctx,
-                lang.pick(
-                    "ID раздела должен быть положительным числом. Отправьте ID ещё раз или нажмите Отмена.",
-                    "Forum ID must be a positive integer. Send the ID again or tap Cancel.",
+                with_input_error(
+                    prompt(),
+                    lang.pick(
+                        "ID раздела должен быть положительным числом.",
+                        "Forum ID must be a positive integer.",
+                    ),
+                    lang,
                 ),
             )
             .await;
@@ -671,15 +664,11 @@ async fn handle_forum_add_input(ctx: &AppContext, text: &str, now: i64, lang: La
     let forum = match ctx.lolz.get_forum(forum_id).await {
         Ok(forum) => forum,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "{}: {}",
-                    lang.pick("Не удалось получить раздел", "Failed to fetch forum"),
-                    html_escape(&error.to_string())
-                ),
-            )
-            .await;
+            let message = format!(
+                "{}: {error}",
+                lang.pick("Не удалось получить раздел", "Failed to fetch forum")
+            );
+            reply_view(ctx, with_input_error(prompt(), &message, lang)).await;
             return;
         }
     };
@@ -690,11 +679,15 @@ async fn handle_forum_add_input(ctx: &AppContext, text: &str, now: i64, lang: La
     };
     if let Err(error) = ctx.db.add_forum(forum_id, &title, now).await {
         tracing::warn!(%error, "failed to add tracked forum");
-        reply_text(
+        reply_view(
             ctx,
-            lang.pick(
-                "Внутренняя ошибка базы данных. Подробности в логах.",
-                "Internal database error. Check logs.",
+            with_input_error(
+                prompt(),
+                lang.pick(
+                    "Внутренняя ошибка базы данных. Подробности в логах.",
+                    "Internal database error. Check logs.",
+                ),
+                lang,
             ),
         )
         .await;
@@ -724,48 +717,37 @@ async fn handle_forum_add_input(ctx: &AppContext, text: &str, now: i64, lang: La
 }
 
 async fn handle_subscription_add_input(ctx: &AppContext, text: &str, now: i64, lang: Lang) {
+    let prompt = || render_subscription_add_prompt(lang);
     let thread_id = match parse_ref(text, lang) {
         Ok(id) => id,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "{}: {}. {}",
-                    lang.pick("Не удалось распознать тему", "Invalid thread reference"),
-                    html_escape(&error),
-                    lang.pick(
-                        "Отправьте ссылку или ID ещё раз либо нажмите Отмена.",
-                        "Send the URL or ID again or tap Cancel."
-                    )
-                ),
-            )
-            .await;
+            reply_view(ctx, with_input_error(prompt(), &error, lang)).await;
             return;
         }
     };
     let dto = match ctx.lolz.get_thread(thread_id).await {
         Ok(dto) => dto,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "{}: {}",
-                    lang.pick("Не удалось получить тему", "Failed to fetch thread"),
-                    html_escape(&error.to_string())
-                ),
-            )
-            .await;
+            let message = format!(
+                "{}: {error}",
+                lang.pick("Не удалось получить тему", "Failed to fetch thread")
+            );
+            reply_view(ctx, with_input_error(prompt(), &message, lang)).await;
             return;
         }
     };
     let info = ThreadInfo::from(&dto);
     if let Err(error) = ctx.db.upsert_thread_meta(&info, now).await {
         tracing::warn!(%error, "failed to cache thread metadata");
-        reply_text(
+        reply_view(
             ctx,
-            lang.pick(
-                "Внутренняя ошибка базы данных. Подробности в логах.",
-                "Internal database error. Check logs.",
+            with_input_error(
+                prompt(),
+                lang.pick(
+                    "Внутренняя ошибка базы данных. Подробности в логах.",
+                    "Internal database error. Check logs.",
+                ),
+                lang,
             ),
         )
         .await;
@@ -774,18 +756,14 @@ async fn handle_subscription_add_input(ctx: &AppContext, text: &str, now: i64, l
     let cursor_post_id = match baseline_post_id(ctx, &info).await {
         Ok(id) => id,
         Err(error) => {
-            reply_text(
-                ctx,
-                format!(
-                    "{}: {}",
-                    lang.pick(
-                        "Не удалось получить стартовый пост темы",
-                        "Failed to fetch thread baseline post"
-                    ),
-                    html_escape(&error.to_string())
-                ),
-            )
-            .await;
+            let message = format!(
+                "{}: {error}",
+                lang.pick(
+                    "Не удалось получить стартовый пост темы",
+                    "Failed to fetch thread baseline post"
+                )
+            );
+            reply_view(ctx, with_input_error(prompt(), &message, lang)).await;
             return;
         }
     };
@@ -801,11 +779,15 @@ async fn handle_subscription_add_input(ctx: &AppContext, text: &str, now: i64, l
         .await
     {
         tracing::warn!(%error, "failed to add subscription");
-        reply_text(
+        reply_view(
             ctx,
-            lang.pick(
-                "Внутренняя ошибка базы данных. Подробности в логах.",
-                "Internal database error. Check logs.",
+            with_input_error(
+                prompt(),
+                lang.pick(
+                    "Внутренняя ошибка базы данных. Подробности в логах.",
+                    "Internal database error. Check logs.",
+                ),
+                lang,
             ),
         )
         .await;
@@ -864,7 +846,17 @@ async fn handle_setting_input(ctx: &AppContext, key: &str, text: &str, now: i64,
                 .runtime_settings()
                 .await
                 .unwrap_or_else(|_| crate::storage::settings::RuntimeSettings::default());
-            let message = error.to_string();
+            let message = match &error {
+                crate::storage::settings::SettingUpdateError::Value(value) => {
+                    value.message(lang).to_owned()
+                }
+                crate::storage::settings::SettingUpdateError::Storage(_) => lang
+                    .pick(
+                        "Внутренняя ошибка базы данных. Подробности в логах.",
+                        "Internal database error. Check logs.",
+                    )
+                    .to_owned(),
+            };
             reply_view(
                 ctx,
                 render_setting_prompt(key, &settings, Some(&message), lang),
@@ -1013,7 +1005,7 @@ async fn handle_watch_command(
     let events = match parse_watch_events_or_all(events_arg) {
         Ok(events) => events,
         Err(error) => {
-            reply_text(ctx, html_escape(&error.to_string())).await;
+            reply_text(ctx, html_escape(error.message(lang))).await;
             return Ok(());
         }
     };
@@ -1052,16 +1044,25 @@ async fn handle_watch_command(
         lang.pick("Подписка добавлена", "Subscription added"),
         html_escape(&truncate_chars(&info.title, 80)),
         lang.pick("События", "Events"),
-        events.label(lang)
+        html_escape(events.label(lang))
     );
     reply_view(
         ctx,
         RenderedView::with_keyboard(
             text,
-            keyboard(vec![vec![url_button(
-                lang.pick("Открыть тему", "Open thread"),
-                info.view_url,
-            )]]),
+            keyboard(vec![
+                vec![url_button(
+                    lang.pick("Открыть тему", "Open thread"),
+                    info.view_url,
+                )],
+                vec![
+                    callback_button(
+                        lang.pick("Подписка", "Subscription"),
+                        Callback::SubscriptionDetail(thread_id).encode(),
+                    ),
+                    callback_button(lang.pick("Меню", "Menu"), Callback::Menu.encode()),
+                ],
+            ]),
         ),
     )
     .await;
@@ -1190,7 +1191,7 @@ async fn handle_forums_command(
             let mode = match AlertMode::parse(&mode) {
                 Ok(mode) => mode,
                 Err(error) => {
-                    reply_text(ctx, html_escape(&error.to_string())).await;
+                    reply_text(ctx, html_escape(error.message(lang))).await;
                     return Ok(());
                 }
             };
@@ -1298,7 +1299,7 @@ async fn handle_bump_command(
                 format!(
                     "{} {}",
                     lang.pick("следующий бамп после", "next bump after"),
-                    fmt_datetime_tag(Some(next), offset_min)
+                    fmt_datetime(Some(next), offset_min)
                 )
             } else {
                 lang.pick("состояние бампа пока неизвестно", "bump state unknown")
@@ -1396,7 +1397,7 @@ fn render_not_due(info: &ThreadInfo, lang: Lang, offset_min: i64) -> RenderedVie
         format!(
             "{} <code>{}</code>",
             lang.pick("КД до", "Cooldown until"),
-            fmt_datetime_tag(Some(next), offset_min)
+            fmt_datetime(Some(next), offset_min)
         )
     } else if let Some(error) = &info.bump_error {
         html_escape(&truncate_chars(error, 160))
@@ -1496,12 +1497,23 @@ async fn handle_settings_command(
                     .await;
                 }
                 Err(error) => {
+                    let message = match &error {
+                        crate::storage::settings::SettingUpdateError::Value(value) => {
+                            value.message(lang).to_owned()
+                        }
+                        crate::storage::settings::SettingUpdateError::Storage(_) => lang
+                            .pick(
+                                "Внутренняя ошибка базы данных. Подробности в логах.",
+                                "Internal database error. Check logs.",
+                            )
+                            .to_owned(),
+                    };
                     reply_text(
                         ctx,
                         format!(
                             "{}: {}",
                             lang.pick("Не удалось сохранить", "Failed to save"),
-                            html_escape(&error.to_string())
+                            html_escape(&message)
                         ),
                     )
                     .await;
@@ -1543,6 +1555,9 @@ async fn handle_callback(ctx: &AppContext, query: &CallbackQuery) {
     let callback = match Callback::parse(data) {
         Ok(callback) => callback,
         Err(_) => {
+            if let Err(error) = ctx.db.clear_state(STATE_DIALOGUE).await {
+                tracing::warn!(%error, "failed to clear dialogue state");
+            }
             show_view(
                 ctx,
                 target,
@@ -1580,6 +1595,9 @@ async fn dispatch_callback(
 ) -> Result<(), StorageError> {
     let now = now_epoch();
     let offset_min = current_offset(ctx).await;
+    if !matches!(callback, Callback::CancelDialogue(_)) {
+        ctx.db.clear_state(STATE_DIALOGUE).await?;
+    }
     match callback {
         Callback::Menu => {
             let data = load_menu_data(ctx).await?;
@@ -1587,10 +1605,6 @@ async fn dispatch_callback(
         }
         Callback::Help => {
             show_view(ctx, target, render_help_view(lang)).await;
-        }
-        Callback::Positions => {
-            let data = load_menu_data(ctx).await?;
-            show_view(ctx, target, render_positions(&data, now)).await;
         }
         Callback::Top(forum_id) => {
             let forums = ctx.db.list_forums().await?;
@@ -1675,8 +1689,8 @@ async fn dispatch_callback(
             let view = subscription_screen(ctx, thread_id, offset_min, lang).await?;
             show_view(ctx, target, view).await;
         }
-        Callback::ToggleWatch(thread_id) => {
-            if ctx.db.get_subscription(thread_id).await?.is_some() {
+        Callback::SetWatch(thread_id, watch) => {
+            if !watch {
                 let title = ctx
                     .db
                     .get_thread(thread_id)
@@ -1690,57 +1704,59 @@ async fn dispatch_callback(
                 .await;
                 return Ok(());
             }
-            match ctx.lolz.get_thread(thread_id).await {
-                Ok(dto) => {
-                    let info = ThreadInfo::from(&dto);
-                    ctx.db.upsert_thread_meta(&info, now).await?;
-                    let cursor_post_id = match baseline_post_id(ctx, &info).await {
-                        Ok(id) => id,
-                        Err(error) => {
-                            show_view(
-                                ctx,
-                                target,
-                                RenderedView::with_keyboard(
-                                    format!(
-                                        "{}: {}",
-                                        lang.pick(
-                                            "Не удалось получить стартовый пост темы",
-                                            "Failed to fetch thread baseline post"
+            if ctx.db.get_subscription(thread_id).await?.is_none() {
+                match ctx.lolz.get_thread(thread_id).await {
+                    Ok(dto) => {
+                        let info = ThreadInfo::from(&dto);
+                        ctx.db.upsert_thread_meta(&info, now).await?;
+                        let cursor_post_id = match baseline_post_id(ctx, &info).await {
+                            Ok(id) => id,
+                            Err(error) => {
+                                show_view(
+                                    ctx,
+                                    target,
+                                    RenderedView::with_keyboard(
+                                        format!(
+                                            "{}: {}",
+                                            lang.pick(
+                                                "Не удалось получить стартовый пост темы",
+                                                "Failed to fetch thread baseline post"
+                                            ),
+                                            html_escape(&error.to_string())
                                         ),
-                                        html_escape(&error.to_string())
+                                        back_keyboard(lang),
                                     ),
-                                    back_keyboard(lang),
-                                ),
+                                )
+                                .await;
+                                return Ok(());
+                            }
+                        };
+                        ctx.db
+                            .upsert_subscription(
+                                thread_id,
+                                WatchEvents::ALL,
+                                cursor_post_id,
+                                info.last_bump_date,
+                                now,
                             )
-                            .await;
-                            return Ok(());
-                        }
-                    };
-                    ctx.db
-                        .upsert_subscription(
-                            thread_id,
-                            WatchEvents::ALL,
-                            cursor_post_id,
-                            info.last_bump_date,
-                            now,
-                        )
-                        .await?;
-                }
-                Err(error) => {
-                    show_view(
-                        ctx,
-                        target,
-                        RenderedView::with_keyboard(
-                            format!(
-                                "{}: {}",
-                                lang.pick("Не удалось подписаться", "Failed to subscribe"),
-                                html_escape(&error.to_string())
+                            .await?;
+                    }
+                    Err(error) => {
+                        show_view(
+                            ctx,
+                            target,
+                            RenderedView::with_keyboard(
+                                format!(
+                                    "{}: {}",
+                                    lang.pick("Не удалось подписаться", "Failed to subscribe"),
+                                    html_escape(&error.to_string())
+                                ),
+                                back_keyboard(lang),
                             ),
-                            back_keyboard(lang),
-                        ),
-                    )
-                    .await;
-                    return Ok(());
+                        )
+                        .await;
+                        return Ok(());
+                    }
                 }
             }
             let view = subscription_screen(ctx, thread_id, offset_min, lang).await?;
@@ -1853,11 +1869,6 @@ async fn dispatch_callback(
             let data = load_menu_data(ctx).await?;
             show_view(ctx, target, render_menu(&data, now)).await;
         }
-        Callback::ToggleLang => {
-            ctx.db.set_lang(lang.toggle(), now).await?;
-            let data = load_menu_data(ctx).await?;
-            show_view(ctx, target, render_menu(&data, now)).await;
-        }
         Callback::SetLang(selected) => {
             ctx.db.set_lang(selected, now).await?;
             show_view(ctx, target, render_token_memo(selected)).await;
@@ -1892,31 +1903,24 @@ async fn dispatch_callback(
                 .await?;
             show_view(ctx, target, render_bump_add_prompt(lang)).await;
         }
-        Callback::CancelDialogue => {
-            let dialogue = ctx.db.get_state(STATE_DIALOGUE).await?;
-            if dialogue.is_some() {
-                ctx.db.clear_state(STATE_DIALOGUE).await?;
-            }
-            let view = match dialogue.as_deref() {
-                Some(DIALOGUE_BUMP_ADD) => {
+        Callback::CancelDialogue(cancel_target) => {
+            ctx.db.clear_state(STATE_DIALOGUE).await?;
+            let view = match cancel_target {
+                DialogueTarget::BumpAdd => {
                     let views = load_bump_views(ctx).await?;
                     render_bump_hub(&views, now, lang, offset_min)
                 }
-                Some(DIALOGUE_FORUM_ADD) => {
+                DialogueTarget::ForumAdd => {
                     let forums = ctx.db.list_forums().await?;
                     render_forums(&forums, lang)
                 }
-                Some(DIALOGUE_SUB_ADD) => {
+                DialogueTarget::SubAdd => {
                     let views = load_subscription_views(ctx).await?;
                     render_subscriptions(&views, lang)
                 }
-                Some(value) if value.starts_with(DIALOGUE_SETTING_PREFIX) => {
+                DialogueTarget::Settings => {
                     let settings = ctx.db.runtime_settings().await?;
                     render_settings(&settings)
-                }
-                _ => {
-                    let data = load_menu_data(ctx).await?;
-                    render_menu(&data, now)
                 }
             };
             show_view(ctx, target, view).await;
@@ -1947,23 +1951,35 @@ async fn dispatch_callback(
                 .await;
             }
         },
-        Callback::BumpNow(thread_id) => {
-            let view = match manual_bump(ctx, thread_id).await {
-                Ok(ManualBumpOutcome::Bumped { payload }) => {
-                    render_event(&payload, lang, offset_min)
-                }
-                Ok(ManualBumpOutcome::NotDue { info }) => render_not_due(&info, lang, offset_min),
-                Err(error) => RenderedView::with_keyboard(
-                    format!(
-                        "<h3>{}</h3><p><code>{}</code></p>",
-                        lang.pick("Ошибка бампа", "Bump failed"),
-                        html_escape(&error.to_string())
+        Callback::BumpNow(thread_id) => match manual_bump(ctx, thread_id).await {
+            Ok(ManualBumpOutcome::Bumped { payload }) => {
+                show_view(ctx, target, render_event(&payload, lang, offset_min)).await;
+            }
+            Ok(ManualBumpOutcome::NotDue { info })
+                if info.last_bump_date > 0
+                    && info.last_bump_date >= now.saturating_sub(RECENT_BUMP_DEDUP_SEC) =>
+            {
+                tracing::debug!(thread_id, "ignored duplicate manual bump callback");
+            }
+            Ok(ManualBumpOutcome::NotDue { info }) => {
+                show_view(ctx, target, render_not_due(&info, lang, offset_min)).await;
+            }
+            Err(error) => {
+                show_view(
+                    ctx,
+                    target,
+                    RenderedView::with_keyboard(
+                        format!(
+                            "<h3>{}</h3><p><code>{}</code></p>",
+                            lang.pick("Ошибка бампа", "Bump failed"),
+                            html_escape(&error.to_string())
+                        ),
+                        back_keyboard(lang),
                     ),
-                    back_keyboard(lang),
-                ),
-            };
-            show_view(ctx, target, view).await;
-        }
+                )
+                .await;
+            }
+        },
         Callback::RemoveBumpThread(thread_id) => {
             let title = ctx
                 .db
@@ -2047,5 +2063,17 @@ async fn bump_screen(
             let views = load_bump_views(ctx).await?;
             Ok(render_bump_threads_list(&views, lang))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rate_limit_delay;
+
+    #[test]
+    fn telegram_rate_limit_delay_respects_full_retry_after() {
+        assert_eq!(rate_limit_delay(Some(300), 3), 300);
+        assert_eq!(rate_limit_delay(Some(0), 3), 1);
+        assert_eq!(rate_limit_delay(None, 12), 12);
     }
 }

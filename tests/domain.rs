@@ -1,5 +1,5 @@
 use lolz_bot::domain::bump::{bump_error_backoff, is_bump_due};
-use lolz_bot::domain::callback::Callback;
+use lolz_bot::domain::callback::{Callback, DialogueTarget};
 use lolz_bot::domain::event::{EventPayload, ReplyPreview};
 use lolz_bot::domain::i18n::Lang;
 use lolz_bot::domain::settings::{
@@ -76,14 +76,14 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..49, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..51, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
-            1 => Callback::Positions,
-            2 => Callback::Top(id),
-            3 => Callback::RecentBumps(id),
-            4 => Callback::Subscriptions,
-            5 => Callback::ToggleWatch(id),
+            1 => Callback::Top(id),
+            2 => Callback::RecentBumps(id),
+            3 => Callback::Subscriptions,
+            4 => Callback::SetWatch(id, true),
+            5 => Callback::SetWatch(id, false),
             6 => Callback::Forums,
             7 => Callback::SetForumAlert(id, AlertMode::Above),
             8 => Callback::SetForumNew(id, true),
@@ -91,7 +91,7 @@ proptest! {
             10 => Callback::Settings,
             11 => Callback::Status,
             12 => Callback::SetPaused(true),
-            13 => Callback::ToggleLang,
+            13 => Callback::SetPaused(false),
             14 => Callback::SetLang(Lang::Ru),
             15 => Callback::SetLang(Lang::En),
             16 => Callback::TokenHelp,
@@ -107,25 +107,27 @@ proptest! {
             26 => Callback::BumpThread(id),
             27 => Callback::SetBumpEnabled(id, true),
             28 => Callback::BumpAddStart,
-            29 => Callback::CancelDialogue,
-            30 => Callback::Help,
-            31 => Callback::ForumList,
-            32 => Callback::ForumDetail(id),
-            33 => Callback::ForumAddStart,
-            34 => Callback::SubscriptionList,
-            35 => Callback::SubscriptionDetail(id),
-            36 => Callback::SubscriptionAddStart,
-            37 => Callback::SetSubscriptionReplies(id, false),
-            38 => Callback::SetSubscriptionBumps(id, false),
-            39 => Callback::SetSettingsLang(Lang::Ru),
-            40 => Callback::SetSettingsPaused(false),
-            41 => Callback::TimezonePicker,
-            42 => Callback::SetTimezone((id % 1200) - 600),
-            43 => Callback::EditQuietHours,
-            44 => Callback::EditSubInterval,
-            45 => Callback::EditTrackInterval,
-            46 => Callback::EditTrackPages,
-            47 => Callback::SetSettingsLang(Lang::En),
+            29 => Callback::CancelDialogue(DialogueTarget::BumpAdd),
+            30 => Callback::CancelDialogue(DialogueTarget::ForumAdd),
+            31 => Callback::CancelDialogue(DialogueTarget::SubAdd),
+            32 => Callback::CancelDialogue(DialogueTarget::Settings),
+            33 => Callback::Help,
+            34 => Callback::ForumList,
+            35 => Callback::ForumDetail(id),
+            36 => Callback::ForumAddStart,
+            37 => Callback::SubscriptionList,
+            38 => Callback::SubscriptionDetail(id),
+            39 => Callback::SubscriptionAddStart,
+            40 => Callback::SetSubscriptionReplies(id, false),
+            41 => Callback::SetSubscriptionBumps(id, false),
+            42 => Callback::SetSettingsLang(Lang::Ru),
+            43 => Callback::SetSettingsPaused(false),
+            44 => Callback::TimezonePicker,
+            45 => Callback::SetTimezone((id % 1200) - 600),
+            46 => Callback::EditQuietHours,
+            47 => Callback::EditSubInterval,
+            48 => Callback::EditTrackInterval,
+            49 => Callback::EditTrackPages,
             _ => Callback::EditBumpInterval,
         };
         let encoded = callback.encode();
@@ -216,8 +218,6 @@ fn setting_values_are_validated_and_normalized() {
 fn alert_modes_cycle() {
     assert_eq!(AlertMode::parse("off").expect("off"), AlertMode::Off);
     assert_eq!(AlertMode::parse("ABOVE").expect("above"), AlertMode::Above);
-    assert_eq!(AlertMode::All.next(), AlertMode::Off);
-    assert_eq!(AlertMode::Off.next(), AlertMode::Above);
     assert!(AlertMode::parse("everything").is_err());
 }
 
@@ -359,5 +359,31 @@ fn text_helpers_handle_unicode_and_html() {
     assert_eq!(
         normalize_setting(KEY_UTC_OFFSET, "UTC+04:00").expect("offset setting"),
         "240"
+    );
+}
+
+#[test]
+fn validation_errors_and_labels_are_localized() {
+    let error = normalize_setting(KEY_SUB_POLL_INTERVAL, "10").expect_err("range error");
+    assert_eq!(
+        error.message(Lang::Ru),
+        "интервал должен быть 60..3600 секунд"
+    );
+    assert_eq!(error.message(Lang::En), "interval must be 60..3600 seconds");
+    assert!(error.to_string().contains("60..3600 seconds"));
+
+    let quiet = QuietHours::parse("12:00-12:00").expect_err("equal window");
+    assert_eq!(
+        quiet.message(Lang::En),
+        "quiet hours start and end must differ"
+    );
+    let lang_error = Lang::parse("de").expect_err("bad language");
+    assert_eq!(lang_error.message(Lang::En), "language must be ru or en");
+    assert_eq!(WatchEvents::ALL.label(Lang::En), "replies and bumps");
+    assert_eq!(
+        AlertMode::parse("nope")
+            .expect_err("bad alert mode")
+            .message(Lang::En),
+        "alert mode must be off, above, or all"
     );
 }

@@ -49,7 +49,10 @@ impl AlertMode {
             "off" => Ok(Self::Off),
             "above" => Ok(Self::Above),
             "all" => Ok(Self::All),
-            _ => Err(SettingsValueError("режим алертов: off, above или all")),
+            _ => Err(SettingsValueError::new(
+                "режим алертов: off, above или all",
+                "alert mode must be off, above, or all",
+            )),
         }
     }
 
@@ -60,16 +63,6 @@ impl AlertMode {
             Self::Off => "off",
             Self::Above => "above",
             Self::All => "all",
-        }
-    }
-
-    /// Cycle order used by inline buttons.
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Off => Self::Above,
-            Self::Above => Self::All,
-            Self::All => Self::Off,
         }
     }
 
@@ -84,10 +77,27 @@ impl AlertMode {
     }
 }
 
-/// Invalid setting value.
+/// Invalid setting value with Russian and English messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub struct SettingsValueError(pub &'static str);
+#[error("{en}")]
+pub struct SettingsValueError {
+    ru: &'static str,
+    en: &'static str,
+}
+
+impl SettingsValueError {
+    /// Build a localized validation error.
+    #[must_use]
+    pub const fn new(ru: &'static str, en: &'static str) -> Self {
+        Self { ru, en }
+    }
+
+    /// Pick the message in the active interface language.
+    #[must_use]
+    pub const fn message(self, lang: Lang) -> &'static str {
+        lang.pick(self.ru, self.en)
+    }
+}
 
 /// Quiet hours window in the configured UTC offset. Windows crossing midnight are supported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,14 +115,16 @@ impl QuietHours {
         if trimmed.eq_ignore_ascii_case("off") {
             return Ok(None);
         }
-        let (start, end) = trimmed
-            .split_once('-')
-            .ok_or(SettingsValueError("тихие часы: off или HH:MM-HH:MM"))?;
+        let (start, end) = trimmed.split_once('-').ok_or(SettingsValueError::new(
+            "тихие часы: off или HH:MM-HH:MM",
+            "quiet hours must be off or HH:MM-HH:MM",
+        ))?;
         let start_min = parse_hhmm(start)?;
         let end_min = parse_hhmm(end)?;
         if start_min == end_min {
-            return Err(SettingsValueError(
+            return Err(SettingsValueError::new(
                 "начало и конец тихих часов должны отличаться",
+                "quiet hours start and end must differ",
             ));
         }
         Ok(Some(Self { start_min, end_min }))
@@ -153,25 +165,37 @@ impl QuietHours {
 }
 
 fn parse_hhmm(raw: &str) -> Result<u16, SettingsValueError> {
-    let (hours, minutes) = raw
-        .trim()
-        .split_once(':')
-        .ok_or(SettingsValueError("время должно быть в формате HH:MM"))?;
+    let (hours, minutes) = raw.trim().split_once(':').ok_or(SettingsValueError::new(
+        "время должно быть в формате HH:MM",
+        "time must use HH:MM format",
+    ))?;
     if hours.is_empty()
         || minutes.is_empty()
         || !hours.chars().all(|ch| ch.is_ascii_digit())
         || !minutes.chars().all(|ch| ch.is_ascii_digit())
     {
-        return Err(SettingsValueError("время должно быть в формате HH:MM"));
+        return Err(SettingsValueError::new(
+            "время должно быть в формате HH:MM",
+            "time must use HH:MM format",
+        ));
     }
-    let hours = hours
-        .parse::<u16>()
-        .map_err(|_| SettingsValueError("время должно быть в формате HH:MM"))?;
-    let minutes = minutes
-        .parse::<u16>()
-        .map_err(|_| SettingsValueError("время должно быть в формате HH:MM"))?;
+    let hours = hours.parse::<u16>().map_err(|_| {
+        SettingsValueError::new(
+            "время должно быть в формате HH:MM",
+            "time must use HH:MM format",
+        )
+    })?;
+    let minutes = minutes.parse::<u16>().map_err(|_| {
+        SettingsValueError::new(
+            "время должно быть в формате HH:MM",
+            "time must use HH:MM format",
+        )
+    })?;
     if hours > 23 || minutes > 59 {
-        return Err(SettingsValueError("время вне диапазона"));
+        return Err(SettingsValueError::new(
+            "время вне диапазона",
+            "time is out of range",
+        ));
     }
     Ok(hours * 60 + minutes)
 }
@@ -180,14 +204,15 @@ fn parse_range(
     raw: &str,
     min: i64,
     max: i64,
-    rule: &'static str,
+    ru: &'static str,
+    en: &'static str,
 ) -> Result<i64, SettingsValueError> {
     let value = raw
         .trim()
         .parse::<i64>()
-        .map_err(|_| SettingsValueError(rule))?;
+        .map_err(|_| SettingsValueError::new(ru, en))?;
     if value < min || value > max {
-        return Err(SettingsValueError(rule));
+        return Err(SettingsValueError::new(ru, en));
     }
     Ok(value)
 }
@@ -207,20 +232,35 @@ pub fn parse_utc_offset(raw: &str) -> Result<i64, SettingsValueError> {
     } else if let Some(rest) = value.strip_prefix('-') {
         (-1_i64, rest)
     } else {
-        return Err(SettingsValueError("часовой пояс: UTC+HH:MM или минуты"));
+        return Err(SettingsValueError::new(
+            "часовой пояс: UTC+HH:MM или минуты",
+            "UTC offset must be UTC+HH:MM or minutes",
+        ));
     };
     let (hours_raw, minutes_raw) = rest.split_once(':').unwrap_or((rest, "0"));
     if hours_raw.is_empty() || minutes_raw.is_empty() {
-        return Err(SettingsValueError("часовой пояс: UTC+HH:MM или минуты"));
+        return Err(SettingsValueError::new(
+            "часовой пояс: UTC+HH:MM или минуты",
+            "UTC offset must be UTC+HH:MM or minutes",
+        ));
     }
-    let hours = hours_raw
-        .parse::<i64>()
-        .map_err(|_| SettingsValueError("часовой пояс: UTC+HH:MM или минуты"))?;
-    let minutes = minutes_raw
-        .parse::<i64>()
-        .map_err(|_| SettingsValueError("часовой пояс: UTC+HH:MM или минуты"))?;
+    let hours = hours_raw.parse::<i64>().map_err(|_| {
+        SettingsValueError::new(
+            "часовой пояс: UTC+HH:MM или минуты",
+            "UTC offset must be UTC+HH:MM or minutes",
+        )
+    })?;
+    let minutes = minutes_raw.parse::<i64>().map_err(|_| {
+        SettingsValueError::new(
+            "часовой пояс: UTC+HH:MM или минуты",
+            "UTC offset must be UTC+HH:MM or minutes",
+        )
+    })?;
     if !(0..=14).contains(&hours) || !(0..=59).contains(&minutes) {
-        return Err(SettingsValueError("часовой пояс вне диапазона"));
+        return Err(SettingsValueError::new(
+            "часовой пояс вне диапазона",
+            "UTC offset is out of range",
+        ));
     }
     validate_utc_offset(sign * (hours * 60 + minutes))
 }
@@ -229,31 +269,50 @@ fn validate_utc_offset(minutes: i64) -> Result<i64, SettingsValueError> {
     if (-720..=840).contains(&minutes) {
         Ok(minutes)
     } else {
-        Err(SettingsValueError("часовой пояс вне диапазона"))
+        Err(SettingsValueError::new(
+            "часовой пояс вне диапазона",
+            "UTC offset is out of range",
+        ))
     }
 }
 
 /// Validate and normalize a user-supplied setting value.
 pub fn normalize_setting(key: &str, raw: &str) -> Result<String, SettingsValueError> {
     match key {
-        KEY_SUB_POLL_INTERVAL => parse_range(raw, 60, 3600, "интервал должен быть 60..3600 секунд")
-            .map(|v| v.to_string()),
-        KEY_TRACK_INTERVAL => parse_range(raw, 60, 3600, "интервал должен быть 60..3600 секунд")
-            .map(|v| v.to_string()),
-        KEY_TRACK_PAGES => {
-            parse_range(raw, 1, 5, "страниц должно быть от 1 до 5").map(|v| v.to_string())
-        }
-        KEY_BUMP_POLL_INTERVAL => {
-            parse_range(raw, 30, 3600, "интервал должен быть 30..3600 секунд")
-                .map(|v| v.to_string())
-        }
+        KEY_SUB_POLL_INTERVAL | KEY_TRACK_INTERVAL => parse_range(
+            raw,
+            60,
+            3600,
+            "интервал должен быть 60..3600 секунд",
+            "interval must be 60..3600 seconds",
+        )
+        .map(|v| v.to_string()),
+        KEY_TRACK_PAGES => parse_range(
+            raw,
+            1,
+            5,
+            "страниц должно быть от 1 до 5",
+            "pages must be from 1 to 5",
+        )
+        .map(|v| v.to_string()),
+        KEY_BUMP_POLL_INTERVAL => parse_range(
+            raw,
+            30,
+            3600,
+            "интервал должен быть 30..3600 секунд",
+            "interval must be 30..3600 seconds",
+        )
+        .map(|v| v.to_string()),
         KEY_QUIET_HOURS => {
             let parsed = QuietHours::parse(raw)?;
             Ok(parsed.map_or_else(|| "off".to_owned(), QuietHours::format))
         }
         KEY_UTC_OFFSET => parse_utc_offset(raw).map(|value| value.to_string()),
         KEY_LANG => Lang::parse(raw).map(|lang| lang.as_str().to_owned()),
-        _ => Err(SettingsValueError("неизвестный параметр")),
+        _ => Err(SettingsValueError::new(
+            "неизвестный параметр",
+            "unknown setting",
+        )),
     }
 }
 
@@ -262,7 +321,10 @@ pub fn parse_watch_events_or_all(raw: Option<&str>) -> Result<WatchEvents, Setti
     match raw {
         None => Ok(WatchEvents::ALL),
         Some(value) => WatchEvents::parse(value).map_err(|_| {
-            SettingsValueError("события: all, replies, bumps или их комбинация через запятую")
+            SettingsValueError::new(
+                "события: all, replies, bumps или их комбинация через запятую",
+                "events must be all, replies, bumps, or a comma-separated combination",
+            )
         }),
     }
 }

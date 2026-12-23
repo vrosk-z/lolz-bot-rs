@@ -7,12 +7,12 @@ use lolz_bot::domain::thread::ThreadInfo;
 use lolz_bot::presentation::views::{
     render_bump_add_prompt, render_bump_confirm, render_bump_hub, render_bump_thread_detail,
     render_bump_threads_list, render_event, render_forum_detail, render_forum_list, render_forums,
-    render_help, render_help_view, render_menu, render_onboarding, render_positions,
-    render_recent_bumps, render_remove_bump_confirm, render_remove_forum_confirm,
-    render_setting_prompt, render_settings, render_status, render_subscription_detail,
-    render_subscription_list, render_subscriptions, render_thread_card, render_timezone_picker,
-    render_token_help, render_token_memo, render_top, render_unwatch_confirm, BumpThreadView,
-    MenuData, StatusData, SubscriptionView, ThreadCard,
+    render_help, render_help_view, render_menu, render_onboarding, render_recent_bumps,
+    render_remove_bump_confirm, render_remove_forum_confirm, render_setting_prompt,
+    render_settings, render_status, render_subscription_detail, render_subscription_list,
+    render_subscriptions, render_thread_card, render_timezone_picker, render_token_help,
+    render_token_memo, render_top, render_unwatch_confirm, BumpThreadView, MenuData, StatusData,
+    SubscriptionView, ThreadCard,
 };
 use lolz_bot::storage::analytics::{RecentBump, TopBumper};
 use lolz_bot::storage::bump_threads::BumpThread;
@@ -258,10 +258,8 @@ fn sample_menu(lang: Lang, paused: bool) -> MenuData {
     MenuData {
         paused,
         lang,
-        utc_offset_min: 180,
         subscriptions: 2,
         forums: 1,
-        pending_events: 0,
         bump_threads: vec![BumpThreadView {
             thread_id: 10,
             title: "My thread title".to_owned(),
@@ -273,15 +271,11 @@ fn sample_menu(lang: Lang, paused: bool) -> MenuData {
             next_available_at: Some(1_700_064_000),
             last_error: None,
         }],
-        default_forum: Some(1039),
-        last_poll_at: Some(1_700_000_000),
-        last_track_at: Some(1_700_000_000),
-        last_error: None,
     }
 }
 
 #[test]
-fn renders_menu_and_positions_in_both_languages() {
+fn renders_menu_in_both_languages() {
     let now = 1_700_000_000;
     let menu_ru = render_menu(&sample_menu(Lang::Ru, false), now);
     assert!(menu_ru.text.contains("работает"));
@@ -300,9 +294,9 @@ fn renders_menu_and_positions_in_both_languages() {
         .flatten()
         .any(|btn| btn.callback_data.as_deref() == Some("help")));
 
-    let positions = render_positions(&sample_menu(Lang::Ru, false), now);
-    assert!(positions.text.contains("<b>#3</b>"));
-    assert!(!positions.text.contains("без закрепов"));
+    assert!(!menu_ru.text.contains("без закрепов"));
+    assert!(!menu_ru.text.contains("tg-time"));
+    assert!(!menu_ru.text.contains("<tbody>"));
 }
 
 #[test]
@@ -488,7 +482,7 @@ fn renders_lists_status_and_styled_actions() {
         prompt.keyboard.expect("kb").inline_keyboard[0][0]
             .callback_data
             .as_deref(),
-        Some("dlgcancel")
+        Some("dlgcancel:badd")
     );
 
     let status = render_status(&StatusData {
@@ -646,4 +640,87 @@ fn onboarding_and_token_help_views_render_expected_controls() {
             .as_deref(),
         Some("menu")
     );
+}
+
+#[test]
+fn rich_markup_uses_plain_configured_times_and_escaped_labels() {
+    let payload = EventPayload::OwnBump {
+        thread_id: 10,
+        title: "T".to_owned(),
+        view_url: "https://lolz.team/threads/10/".to_owned(),
+        forum_id: 1039,
+        bump_ts: 1_700_000_000,
+        pos: Some(2),
+        pos_before: Some(5),
+        next_available_at: Some(1_700_064_000),
+    };
+    let view = render_event(&payload, Lang::En, 180);
+    assert!(!view.text.contains("<tg-time"), "tg-time must be gone");
+    assert!(
+        view.text.contains("15.11 01:13"),
+        "offset time missing: {}",
+        view.text
+    );
+    assert!(view.text.contains("<table>"));
+    assert!(!view.text.contains("<tbody>"));
+
+    let empty_forum = EventPayload::NewThread {
+        thread_id: 99,
+        title: "A & B".to_owned(),
+        view_url: "https://lolz.team/threads/99/".to_owned(),
+        forum_id: 910,
+        forum_title: String::new(),
+        user_id: 1,
+        username: "u".to_owned(),
+        created_at: 1_700_000_000,
+        text: String::new(),
+    };
+    let new_view = render_event(&empty_forum, Lang::En, 180);
+    assert!(new_view.text.contains("Forum 910"), "{}", new_view.text);
+    assert!(!new_view.text.contains("раздел"));
+    assert!(new_view.text.contains("A &amp; B"));
+
+    let sub = SubscriptionView {
+        subscription: Subscription {
+            thread_id: 10,
+            watch_replies: 1,
+            watch_bumps: 1,
+            cursor_post_id: 1,
+            cursor_bump_ts: 1,
+            created_at: 1_700_000_000,
+            last_polled_at: None,
+        },
+        title: "Thread".to_owned(),
+        view_url: "https://lolz.team/threads/10/".to_owned(),
+    };
+    let detail = render_subscription_detail(&sub, 180, Lang::En);
+    assert!(detail.text.contains("replies and bumps"));
+    assert!(!detail.text.contains("replies & bumps"));
+    let card = ThreadCard {
+        info: ThreadInfo {
+            thread_id: 10,
+            forum_id: 1039,
+            author_id: 7,
+            author_name: "bob".to_owned(),
+            title: "Card".to_owned(),
+            view_url: "https://lolz.team/threads/10/".to_owned(),
+            sticky: false,
+            is_open: true,
+            post_date: 1_700_000_000,
+            last_bump_date: 1_700_000_100,
+            last_post_id: 5,
+            last_post_date: 1_700_000_100,
+            reply_count: 2,
+            view_count: 100,
+            bump_can: true,
+            bump_next_available: None,
+            bump_error: None,
+        },
+        watched: Some(WatchEvents::ALL),
+        forum_tracked: true,
+        auto_bump: false,
+        pos: Some(2),
+    };
+    let card_view = render_thread_card(&card, Lang::En, 180, 1_700_000_100);
+    assert!(card_view.text.contains("replies and bumps"));
 }

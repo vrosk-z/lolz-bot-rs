@@ -28,18 +28,6 @@ pub fn fmt_datetime(ts: Option<i64>, offset_min: i64) -> String {
         .unwrap_or_else(|_| "-".to_owned())
 }
 
-/// Format a timestamp as a Rich Message `<tg-time>` element with a static fallback.
-#[must_use]
-pub fn fmt_datetime_tag(ts: Option<i64>, offset_min: i64) -> String {
-    match ts.filter(|value| *value > 0) {
-        Some(ts) => format!(
-            "<tg-time unix=\"{ts}\" format=\"wDT\">{}</tg-time>",
-            fmt_datetime(Some(ts), offset_min)
-        ),
-        None => "-".to_owned(),
-    }
-}
-
 /// Minute of day in the configured UTC offset.
 #[must_use]
 pub fn minute_of_day(ts: i64, offset_min: i64) -> u16 {

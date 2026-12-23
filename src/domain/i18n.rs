@@ -18,7 +18,10 @@ impl Lang {
         match raw.trim().to_ascii_lowercase().as_str() {
             "ru" | "rus" | "russian" => Ok(Self::Ru),
             "en" | "eng" | "english" => Ok(Self::En),
-            _ => Err(SettingsValueError("lang must be ru or en")),
+            _ => Err(SettingsValueError::new(
+                "язык должен быть ru или en",
+                "language must be ru or en",
+            )),
         }
     }
 

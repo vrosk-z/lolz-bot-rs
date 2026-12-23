@@ -544,3 +544,115 @@ async fn e2e_forums_subscriptions_and_timezone_fsm() {
     );
     db.close().await;
 }
+
+#[tokio::test]
+async fn e2e_dialogue_errors_cancel_idempotency_and_explicit_watch() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db_path = dir.path().join("fsm_errors.db");
+    let telegram = FakeTelegram::start();
+    telegram.push_update(callback_update(1, ADMIN_ID, ADMIN_ID, "badd"));
+    telegram.push_update(message_update(2, ADMIN_ID, ADMIN_ID, "not-a-thread"));
+    telegram.push_update(callback_update(3, ADMIN_ID, ADMIN_ID, "menu"));
+    telegram.push_update(message_update(4, ADMIN_ID, ADMIN_ID, "hello"));
+    telegram.push_update(callback_update(5, ADMIN_ID, ADMIN_ID, "badd"));
+    telegram.push_update(callback_update(6, ADMIN_ID, ADMIN_ID, "dlgcancel:badd"));
+    telegram.push_update(callback_update(7, ADMIN_ID, ADMIN_ID, "dlgcancel:badd"));
+    telegram.push_update(callback_update(8, ADMIN_ID, ADMIN_ID, "watch:1001:1"));
+    telegram.push_update(callback_update(9, ADMIN_ID, ADMIN_ID, "watch:1001:1"));
+    let lolz = TestServer::start(Arc::new(|request| {
+        let path = request.path.split('?').next().unwrap_or_default();
+        if request.method == "GET" && path == "/threads/1001" {
+            return respond(json!({
+                "thread": thread_json(1001, "Thread 1001", 1000, 60, true)
+            }));
+        }
+        HttpResponse::json(404, r#"{"errors":["not found"]}"#)
+    }));
+    let env_path = write_env_file(dir.path(), &telegram.base_url(), &lolz.base_url(), &db_path);
+    let (child, log_path) = spawn_bot(dir.path(), &env_path, "serve");
+    let ready = wait_until(Duration::from_secs(15), || {
+        let sends = telegram.sends().len();
+        let edits = telegram
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/editMessageText"))
+            .count();
+        sends >= 2 && edits >= 7
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let status = stop_bot(child, &log_path);
+    assert!(
+        ready,
+        "FSM callback flow did not finish; sends={:?}, edits={}, log:\n{}",
+        telegram.sent_texts(),
+        telegram
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/editMessageText"))
+            .count(),
+        read_log(&log_path)
+    );
+    assert!(
+        status.success(),
+        "bot exited with {status}; log:\n{}",
+        read_log(&log_path)
+    );
+
+    let sends = telegram.sends();
+    let send_texts = telegram.sent_texts();
+    assert!(
+        send_texts[0].contains("Ошибка:") && send_texts[0].contains("автобамп"),
+        "input error prompt missing: {send_texts:?}"
+    );
+    let cancel_button = sends[0]
+        .get("reply_markup")
+        .and_then(|markup| markup.get("inline_keyboard"))
+        .and_then(|rows| rows.get(0))
+        .and_then(|row| row.get(0));
+    assert_eq!(
+        cancel_button
+            .and_then(|button| button.get("callback_data"))
+            .and_then(Value::as_str),
+        Some("dlgcancel:badd"),
+        "error reply lost its cancel button: {:?}",
+        sends[0]
+    );
+    assert!(
+        send_texts
+            .get(1)
+            .is_some_and(|text| text.contains("Не понял сообщение")),
+        "dialogue was not cleared by menu callback: {send_texts:?}"
+    );
+
+    let edits: Vec<String> = telegram
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/editMessageText"))
+        .filter_map(|request| {
+            request
+                .json()
+                .get("rich_message")
+                .and_then(|rich| rich.get("html"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert!(edits.len() >= 7, "unexpected edits: {edits:?}");
+    assert!(edits[3].contains("Автобамп") && !edits[3].contains("lolz-bot ·"));
+    assert!(edits[4].contains("Автобамп") && !edits[4].contains("lolz-bot ·"));
+    assert!(edits[5].contains("Thread 1001"));
+    assert!(edits[6].contains("Thread 1001"));
+
+    let db = Database::connect(&db_path).await.expect("reopen db");
+    assert!(db
+        .get_state(lolz_bot::storage::state::STATE_DIALOGUE)
+        .await
+        .expect("dialogue state")
+        .is_none());
+    assert!(db
+        .get_subscription(1001)
+        .await
+        .expect("subscription")
+        .is_some());
+    db.close().await;
+}

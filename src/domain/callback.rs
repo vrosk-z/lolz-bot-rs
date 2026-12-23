@@ -5,13 +5,45 @@ use std::fmt;
 use super::i18n::Lang;
 use super::settings::AlertMode;
 
+/// Screen to open when an interactive dialogue is cancelled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogueTarget {
+    /// Auto-bump section hub.
+    BumpAdd,
+    /// Tracked forums hub.
+    ForumAdd,
+    /// Subscriptions hub.
+    SubAdd,
+    /// Settings screen.
+    Settings,
+}
+
+impl DialogueTarget {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::BumpAdd => "badd",
+            Self::ForumAdd => "fadd",
+            Self::SubAdd => "sadd",
+            Self::Settings => "settings",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self, CallbackError> {
+        match raw {
+            "badd" => Ok(Self::BumpAdd),
+            "fadd" => Ok(Self::ForumAdd),
+            "sadd" => Ok(Self::SubAdd),
+            "settings" => Ok(Self::Settings),
+            _ => Err(CallbackError),
+        }
+    }
+}
+
 /// Callback action carried in `callback_data`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callback {
     /// Open the main menu.
     Menu,
-    /// Show positions and bump status for owned threads.
-    Positions,
     /// Show top bumpers for a forum.
     Top(i64),
     /// Show recent bumps for a forum.
@@ -28,8 +60,8 @@ pub enum Callback {
     SetSubscriptionReplies(i64, bool),
     /// Explicitly set bump notifications for a subscription.
     SetSubscriptionBumps(i64, bool),
-    /// Toggle a thread subscription.
-    ToggleWatch(i64),
+    /// Explicitly subscribe to or unwatch a thread.
+    SetWatch(i64, bool),
     /// Show tracked forums.
     Forums,
     /// Show the forum picker.
@@ -60,8 +92,6 @@ pub enum Callback {
     SetPaused(bool),
     /// Explicitly set the notification pause flag from settings.
     SetSettingsPaused(bool),
-    /// Switch interface language between Russian and English.
-    ToggleLang,
     /// Explicitly set interface language from settings.
     SetSettingsLang(Lang),
     /// Open the timezone selector.
@@ -94,8 +124,8 @@ pub enum Callback {
     SetBumpEnabled(i64, bool),
     /// Ask for a thread reference to add to auto-bump.
     BumpAddStart,
-    /// Cancel the active interactive dialogue.
-    CancelDialogue,
+    /// Cancel the active interactive dialogue and open its return screen.
+    CancelDialogue(DialogueTarget),
     /// Ask for confirmation before bumping a thread now.
     BumpConfirm(i64),
     /// Execute a manual bump.
@@ -139,7 +169,6 @@ impl Callback {
     pub fn encode(&self) -> String {
         match self {
             Self::Menu => "menu".to_owned(),
-            Self::Positions => "pos".to_owned(),
             Self::Top(forum_id) => format!("top:{forum_id}"),
             Self::RecentBumps(forum_id) => format!("bumps:{forum_id}"),
             Self::Subscriptions => "subs".to_owned(),
@@ -152,7 +181,7 @@ impl Callback {
             Self::SetSubscriptionBumps(thread_id, enabled) => {
                 format!("sbump:{thread_id}:{}", bit(*enabled))
             }
-            Self::ToggleWatch(thread_id) => format!("watch:{thread_id}"),
+            Self::SetWatch(thread_id, watch) => format!("watch:{thread_id}:{}", bit(*watch)),
             Self::Forums => "forums".to_owned(),
             Self::ForumList => "flist".to_owned(),
             Self::ForumDetail(forum_id) => format!("forum:{forum_id}"),
@@ -172,7 +201,6 @@ impl Callback {
             Self::Status => "status".to_owned(),
             Self::SetPaused(paused) => format!("paused:{}", bit(*paused)),
             Self::SetSettingsPaused(paused) => format!("spaused:{}", bit(*paused)),
-            Self::ToggleLang => "lang".to_owned(),
             Self::SetSettingsLang(lang) => format!("slang:{}", lang.as_str()),
             Self::TimezonePicker => "tzlist".to_owned(),
             Self::SetTimezone(offset_min) => format!("tz:{offset_min}"),
@@ -191,7 +219,7 @@ impl Callback {
                 format!("benable:{thread_id}:{}", bit(*enabled))
             }
             Self::BumpAddStart => "badd".to_owned(),
-            Self::CancelDialogue => "dlgcancel".to_owned(),
+            Self::CancelDialogue(target) => format!("dlgcancel:{}", target.as_str()),
             Self::BumpConfirm(thread_id) => format!("bnow:{thread_id}"),
             Self::BumpNow(thread_id) => format!("byes:{thread_id}"),
             Self::RemoveBumpThread(thread_id) => format!("bdel:{thread_id}"),
@@ -215,7 +243,6 @@ impl Callback {
         };
         let callback = match prefix {
             "menu" if arg.is_none() => Self::Menu,
-            "pos" if arg.is_none() => Self::Positions,
             "top" => Self::Top(parse_id(arg)?),
             "bumps" => Self::RecentBumps(parse_id(arg)?),
             "subs" if arg.is_none() => Self::Subscriptions,
@@ -230,7 +257,10 @@ impl Callback {
                 let (id, rest) = split_id_rest(arg)?;
                 Self::SetSubscriptionBumps(id, parse_bit(rest)?)
             }
-            "watch" => Self::ToggleWatch(parse_id(arg)?),
+            "watch" => {
+                let (id, rest) = split_id_rest(arg)?;
+                Self::SetWatch(id, parse_bit(rest)?)
+            }
             "forums" if arg.is_none() => Self::Forums,
             "flist" if arg.is_none() => Self::ForumList,
             "forum" => Self::ForumDetail(parse_id(arg)?),
@@ -252,7 +282,6 @@ impl Callback {
             "status" if arg.is_none() => Self::Status,
             "paused" => Self::SetPaused(parse_bit(arg.ok_or(CallbackError)?)?),
             "spaused" => Self::SetSettingsPaused(parse_bit(arg.ok_or(CallbackError)?)?),
-            "lang" if arg.is_none() => Self::ToggleLang,
             "slang" => Self::SetSettingsLang(
                 Lang::parse(arg.ok_or(CallbackError)?).map_err(|_| CallbackError)?,
             ),
@@ -285,7 +314,7 @@ impl Callback {
                 Self::SetBumpEnabled(id, parse_bit(rest)?)
             }
             "badd" if arg.is_none() => Self::BumpAddStart,
-            "dlgcancel" if arg.is_none() => Self::CancelDialogue,
+            "dlgcancel" => Self::CancelDialogue(DialogueTarget::parse(arg.ok_or(CallbackError)?)?),
             "bnow" => Self::BumpConfirm(parse_id(arg)?),
             "byes" => Self::BumpNow(parse_id(arg)?),
             "bdel" => Self::RemoveBumpThread(parse_id(arg)?),
