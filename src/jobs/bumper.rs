@@ -23,6 +23,7 @@ const UNKNOWN_STATE_BACKOFF_SEC: i64 = 300;
 struct ListingPosition {
     pos: i64,
     live_pos: i64,
+    bump_ts: i64,
 }
 
 /// Locate a thread in its forum listing to learn its position after a bump.
@@ -65,6 +66,7 @@ async fn listing_position(
                 return Some(ListingPosition {
                     pos: offset,
                     live_pos,
+                    bump_ts: thread.last_bump_date,
                 });
             }
         }
@@ -284,21 +286,30 @@ async fn execute_bump_success(
             None
         }
     };
+    let listing_forum = fresh
+        .as_ref()
+        .map_or(previous.forum_id, |info| info.forum_id);
+    let position = if listing_forum > 0 {
+        listing_position(ctx, listing_forum, thread_id).await
+    } else {
+        None
+    };
     let (bump_ts, next_available_at, info) = match &fresh {
         Some(info) => (
             info.last_bump_date.max(now),
             info.bump_next_available,
             info.clone(),
         ),
-        None => (now, None, previous),
+        None => {
+            let listing_ts = position
+                .map(|found| found.bump_ts)
+                .filter(|value| *value > 0)
+                .unwrap_or(now);
+            (listing_ts, None, previous)
+        }
     };
     let cached = ctx.db.get_thread(thread_id).await?;
     let pos_before = cached.and_then(|row| row.pos);
-    let position = if info.forum_id > 0 {
-        listing_position(ctx, info.forum_id, thread_id).await
-    } else {
-        None
-    };
     let payload = EventPayload::OwnBump {
         thread_id,
         title: info.title.clone(),

@@ -233,7 +233,7 @@ fn renders_new_thread_with_collapsible_details() {
     };
     let view = render_event(&payload, Lang::Ru, 180);
     assert!(view.text.contains("Новая тема · Поиск исполнителей"));
-    assert!(view.text.contains("<details><summary>"));
+    assert!(view.text.contains("<blockquote expandable>"));
     assert!(view.text.contains("client"));
 }
 
@@ -330,7 +330,7 @@ fn renders_analytics_tables() {
         Lang::En,
         180,
     );
-    assert!(top.text.contains("<table>"));
+    assert!(top.text.contains("<table compact striped>"));
     assert!(top.text.contains("Free dev (1039)"));
     assert!(top.text.contains("18h 00m"));
     assert!(!top.text.contains("~18h"));
@@ -506,6 +506,7 @@ fn renders_lists_status_and_styled_actions() {
         last_poll_error: Some("boom".to_owned()),
         last_track_error: None,
         last_bump_error: None,
+        last_notify_error: None,
     });
     assert!(status.text.contains("boom"));
     assert!(status.text.contains("Status"));

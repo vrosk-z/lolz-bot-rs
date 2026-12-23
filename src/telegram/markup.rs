@@ -1,6 +1,8 @@
 //! Inline keyboard construction helpers with Bot API button styles.
 
-use frankenstein::types::{ButtonStyle, InlineKeyboardButton, InlineKeyboardMarkup};
+use frankenstein::types::{
+    ButtonStyle, DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup,
+};
 
 fn button(
     text: String,
@@ -83,6 +85,17 @@ pub fn danger_callback_button(
         Some(data.into()),
         Some(ButtonStyle::Danger),
     )
+}
+
+/// Disabled callback button for unavailable actions.
+#[must_use]
+pub fn disabled_callback_button(
+    text: impl Into<String>,
+    data: impl Into<String>,
+) -> InlineKeyboardButton {
+    let mut button = callback_button(text, data);
+    button.disabled = Some(DisabledButton {});
+    button
 }
 
 /// Inline keyboard from rows of buttons.

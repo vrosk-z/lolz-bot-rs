@@ -34,8 +34,8 @@ use crate::presentation::views::{
     ThreadCard,
 };
 use crate::storage::state::{
-    STATE_DIALOGUE, STATE_LAST_BUMP_ERROR, STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR,
-    STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR, STATE_TG_OFFSET,
+    STATE_DIALOGUE, STATE_LAST_BUMP_ERROR, STATE_LAST_NOTIFY_ERROR, STATE_LAST_POLL_AT,
+    STATE_LAST_POLL_ERROR, STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR, STATE_TG_OFFSET,
 };
 use crate::storage::{now_epoch, StorageError};
 use crate::telegram::markup::{callback_button, keyboard, url_button};
@@ -487,6 +487,7 @@ async fn load_status_data(ctx: &AppContext) -> Result<StatusData, StorageError> 
     let last_poll_error = clean(ctx.db.get_state(STATE_LAST_POLL_ERROR).await?);
     let last_track_error = clean(ctx.db.get_state(STATE_LAST_TRACK_ERROR).await?);
     let last_bump_error = clean(ctx.db.get_state(STATE_LAST_BUMP_ERROR).await?);
+    let last_notify_error = clean(ctx.db.get_state(STATE_LAST_NOTIFY_ERROR).await?);
     Ok(StatusData {
         settings,
         subscriptions,
@@ -499,6 +500,7 @@ async fn load_status_data(ctx: &AppContext) -> Result<StatusData, StorageError> 
         last_poll_error,
         last_track_error,
         last_bump_error,
+        last_notify_error,
     })
 }
 

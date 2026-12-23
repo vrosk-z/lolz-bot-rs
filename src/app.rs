@@ -82,11 +82,23 @@ where
         }
     };
     cancel.cancel();
-    while let Some(joined) = jobs.join_next().await {
-        if let Err(error) = joined {
-            tracing::error!(%error, "background job failed during shutdown");
-            shutdown_error.get_or_insert(AppError::Job(error.to_string()));
+    let drain = async {
+        while let Some(joined) = jobs.join_next().await {
+            if let Err(error) = joined {
+                tracing::error!(%error, "background job failed during shutdown");
+                shutdown_error.get_or_insert(AppError::Job(error.to_string()));
+            }
         }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(8), drain)
+        .await
+        .is_err()
+    {
+        tracing::warn!("background jobs did not stop within 8s; aborting");
+        jobs.abort_all();
+        while jobs.join_next().await.is_some() {}
+        shutdown_error
+            .get_or_insert_with(|| AppError::Job("background jobs aborted on shutdown".to_owned()));
     }
     match (bot_result, shutdown_error) {
         (Ok(()), Some(error)) => Err(error),

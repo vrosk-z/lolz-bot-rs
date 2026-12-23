@@ -18,8 +18,8 @@ use crate::storage::settings::RuntimeSettings;
 use crate::storage::subscriptions::Subscription;
 use crate::storage::threads::ThreadRecord;
 use crate::telegram::markup::{
-    callback_button, danger_callback_button, keyboard, primary_callback_button,
-    success_callback_button, url_button,
+    callback_button, danger_callback_button, disabled_callback_button, keyboard,
+    primary_callback_button, success_callback_button, url_button,
 };
 
 use super::time::{fmt_datetime, format_utc_offset};
@@ -153,6 +153,8 @@ pub struct StatusData {
     pub last_track_error: Option<String>,
     /// Last bumper error.
     pub last_bump_error: Option<String>,
+    /// Last Telegram notification delivery error.
+    pub last_notify_error: Option<String>,
 }
 
 /// Subscription display row.
@@ -207,11 +209,10 @@ fn kv_table(rows: &[(&str, String)]) -> String {
     format!("<table><tbody>{body}</tbody></table>")
 }
 
-fn render_post_block(text: &str, lang: Lang, max_escaped_utf16: usize) -> String {
+fn render_post_block(text: &str, _lang: Lang, max_escaped_utf16: usize) -> String {
     let escaped = html_escape_limited(text, max_escaped_utf16);
     if text.chars().count() > COLLAPSE_CHARS || text.lines().count() > COLLAPSE_LINES {
-        let summary = lang.pick("Текст сообщения", "Message text");
-        format!("<details><summary>{summary}</summary><blockquote>{escaped}</blockquote></details>")
+        format!("<blockquote expandable>{escaped}</blockquote>")
     } else {
         format!("<blockquote>{escaped}</blockquote>")
     }
@@ -667,7 +668,7 @@ pub fn render_top(
             .collect::<Vec<_>>()
             .join("");
         html.push_str(&format!(
-            "<table><thead><tr><th>#</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+            "<table compact striped><thead><tr><th>#</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
             lang.pick("Юзер", "User"),
             lang.pick("Бампы", "Bumps"),
             lang.pick("КД", "CD"),
@@ -752,7 +753,7 @@ pub fn render_recent_bumps(
             .collect::<Vec<_>>()
             .join("");
         html.push_str(&format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+            "<table compact striped><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
             lang.pick("Время", "Time"),
             lang.pick("Тема", "Thread"),
             lang.pick("Юзер", "User"),
@@ -1498,6 +1499,11 @@ pub fn render_bump_thread_detail(
             lang.pick("Бампнуть сейчас", "Bump now"),
             Callback::BumpConfirm(view.thread_id).encode(),
         ));
+    } else if view.enabled {
+        actions.push(disabled_callback_button(
+            lang.pick("Бампнуть сейчас", "Bump now"),
+            Callback::BumpConfirm(view.thread_id).encode(),
+        ));
     }
     if view.enabled {
         actions.push(callback_button(
@@ -1712,6 +1718,10 @@ pub fn render_status(data: &StatusData) -> RenderedView {
         (
             lang.pick("Ошибка бампера", "Bumper error"),
             err(&data.last_bump_error),
+        ),
+        (
+            lang.pick("Ошибка доставки", "Delivery error"),
+            err(&data.last_notify_error),
         ),
     ];
     let html = format!(

@@ -9,7 +9,7 @@ use crate::domain::event::EventPayload;
 use crate::presentation::time::minute_of_day;
 use crate::presentation::views::render_event;
 use crate::storage::now_epoch;
-use crate::storage::state::STATE_NOTIFIER_BACKOFF_UNTIL;
+use crate::storage::state::{STATE_LAST_NOTIFY_ERROR, STATE_NOTIFIER_BACKOFF_UNTIL};
 use crate::telegram::TelegramError;
 
 const BATCH_LIMIT: i64 = 10;
@@ -62,6 +62,9 @@ pub async fn notify_once(ctx: &AppContext) -> Result<(), crate::storage::Storage
                 ctx.db
                     .record_outbox_failure(event.id, now, now, "invalid payload", 1)
                     .await?;
+                ctx.db
+                    .set_state(STATE_LAST_NOTIFY_ERROR, "invalid outbox payload", now)
+                    .await?;
                 continue;
             }
         };
@@ -73,6 +76,7 @@ pub async fn notify_once(ctx: &AppContext) -> Result<(), crate::storage::Storage
         {
             Ok(_) => {
                 ctx.db.mark_outbox_delivered(event.id, now).await?;
+                ctx.db.clear_state(STATE_LAST_NOTIFY_ERROR).await?;
             }
             Err(error) => {
                 handle_delivery_error(ctx, event.id, event.attempts, error, now).await?;
@@ -90,6 +94,10 @@ async fn handle_delivery_error(
     error: TelegramError,
     now: i64,
 ) -> Result<(), crate::storage::StorageError> {
+    let message = error.to_string();
+    ctx.db
+        .set_state(STATE_LAST_NOTIFY_ERROR, &message, now)
+        .await?;
     let until = if error.is_unauthorized() {
         tracing::error!(
             outbox_id,

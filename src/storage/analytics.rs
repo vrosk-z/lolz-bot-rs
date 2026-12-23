@@ -59,7 +59,9 @@ impl Database {
         Ok(sqlx::query_as(
             "SELECT \
                 b.user_id, \
-                MAX(b.username) AS username, \
+                (SELECT b2.username FROM bump_events b2 \
+                 WHERE b2.forum_id = ? AND b2.user_id = b.user_id AND b2.bump_ts >= ? \
+                 ORDER BY b2.bump_ts DESC, b2.id DESC LIMIT 1) AS username, \
                 COUNT(*) AS bump_count, \
                 MIN(CASE WHEN b.interval_sec > 60 THEN b.interval_sec END) AS min_interval_sec, \
                 AVG(CASE WHEN b.interval_sec > 60 THEN b.interval_sec END) AS avg_interval_sec, \
@@ -72,6 +74,8 @@ impl Database {
              ORDER BY bump_count DESC, last_bump_ts DESC \
              LIMIT ?",
         )
+        .bind(forum_id)
+        .bind(since_ts)
         .bind(forum_id)
         .bind(since_ts)
         .bind(limit)

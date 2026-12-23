@@ -20,6 +20,8 @@ pub const STATE_LAST_BUMP_ERROR: &str = "last_bump_error";
 pub const STATE_DIALOGUE: &str = "dialogue";
 /// Timestamp until which Telegram delivery is globally backed off.
 pub const STATE_NOTIFIER_BACKOFF_UNTIL: &str = "notifier_backoff_until";
+/// Last Telegram delivery error.
+pub const STATE_LAST_NOTIFY_ERROR: &str = "last_notify_error";
 
 impl Database {
     /// Read a raw job state value.

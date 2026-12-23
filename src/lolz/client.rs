@@ -1,7 +1,10 @@
 //! Async Lolzteam forum API client.
 
 use std::fmt;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::Mutex;
 
 use reqwest::StatusCode;
 use secrecy::{ExposeSecret, SecretString};
@@ -18,6 +21,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_ERROR_MESSAGES: usize = 3;
 const MAX_ERROR_CHARS: usize = 180;
+const GET_INTERVAL: Duration = Duration::from_millis(200);
+const MUTATE_INTERVAL: Duration = Duration::from_secs(2);
+
+struct RateState {
+    next_get: Instant,
+    next_mutate: Instant,
+}
 
 #[derive(Deserialize)]
 struct ErrorBody {
@@ -30,6 +40,7 @@ pub struct LolzClient {
     http: reqwest::Client,
     base_url: String,
     token: SecretString,
+    limiter: Arc<Mutex<RateState>>,
 }
 
 impl fmt::Debug for LolzClient {
@@ -51,21 +62,91 @@ impl LolzClient {
             http,
             base_url: base_url.trim_end_matches('/').to_owned(),
             token,
+            limiter: Arc::new(Mutex::new(RateState {
+                next_get: Instant::now(),
+                next_mutate: Instant::now(),
+            })),
         })
     }
 
-    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+    async fn acquire(&self, is_get: bool) {
+        let interval = if is_get {
+            GET_INTERVAL
+        } else {
+            MUTATE_INTERVAL
+        };
+        let wait = {
+            let mut state = self.limiter.lock().await;
+            let now = Instant::now();
+            let slot = if is_get {
+                &mut state.next_get
+            } else {
+                &mut state.next_mutate
+            };
+            let scheduled = (*slot).max(now);
+            *slot = scheduled + interval;
+            scheduled.saturating_duration_since(now)
+        };
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    async fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        let is_get = method == reqwest::Method::GET;
+        self.acquire(is_get).await;
         self.http
             .request(method, format!("{}{}", self.base_url, path))
             .bearer_auth(self.token.expose_secret())
             .header(reqwest::header::ACCEPT, "application/json")
     }
 
+    async fn observe_rate_headers(&self, response: &reqwest::Response, is_get: bool) {
+        let remaining = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<i64>().ok());
+        if remaining != Some(0) {
+            return;
+        }
+        let reset = response
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<i64>().ok());
+        let delay = match reset {
+            Some(value) if (1..=3600).contains(&value) => Duration::from_secs(value as u64),
+            Some(value) if value > 3600 => {
+                let target = Duration::from_secs(value as u64);
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map_or(Duration::from_secs(60), |now| {
+                        target.saturating_sub(now).min(Duration::from_secs(3600))
+                    })
+            }
+            _ => Duration::from_secs(60),
+        };
+        let mut state = self.limiter.lock().await;
+        let slot = if is_get {
+            &mut state.next_get
+        } else {
+            &mut state.next_mutate
+        };
+        let target = Instant::now() + delay;
+        if target > *slot {
+            *slot = target;
+        }
+    }
+
     async fn send_json<T: DeserializeOwned>(
         &self,
         request: reqwest::RequestBuilder,
+        is_get: bool,
     ) -> Result<T, LolzError> {
         let response = request.send().await.map_err(map_transport_error)?;
+        self.observe_rate_headers(&response, is_get).await;
         let status = response.status();
         let retry_after_sec = response
             .headers()
@@ -85,7 +166,9 @@ impl LolzClient {
         let _: ThreadsResponse = self
             .send_json(
                 self.request(reqwest::Method::GET, "/threads")
+                    .await
                     .query(&[("limit", "1".to_owned())]),
+                true,
             )
             .await?;
         Ok(())
@@ -99,11 +182,16 @@ impl LolzClient {
         limit: u32,
     ) -> Result<Vec<ThreadDto>, LolzError> {
         let response: ThreadsResponse = self
-            .send_json(self.request(reqwest::Method::GET, "/threads").query(&[
-                ("forum_id", forum_id.to_string()),
-                ("page", page.to_string()),
-                ("limit", limit.to_string()),
-            ]))
+            .send_json(
+                self.request(reqwest::Method::GET, "/threads")
+                    .await
+                    .query(&[
+                        ("forum_id", forum_id.to_string()),
+                        ("page", page.to_string()),
+                        ("limit", limit.to_string()),
+                    ]),
+                true,
+            )
             .await?;
         Ok(response.threads)
     }
@@ -111,7 +199,11 @@ impl LolzClient {
     /// Fetch a single thread including its bump state.
     pub async fn get_thread(&self, thread_id: i64) -> Result<ThreadDto, LolzError> {
         let response: ThreadResponse = self
-            .send_json(self.request(reqwest::Method::GET, &format!("/threads/{thread_id}")))
+            .send_json(
+                self.request(reqwest::Method::GET, &format!("/threads/{thread_id}"))
+                    .await,
+                true,
+            )
             .await?;
         Ok(response.thread)
     }
@@ -119,12 +211,15 @@ impl LolzClient {
     /// Fetch the newest posts of a thread.
     pub async fn get_posts(&self, thread_id: i64, limit: u32) -> Result<Vec<PostDto>, LolzError> {
         let response: PostsResponse = self
-            .send_json(self.request(reqwest::Method::GET, "/posts").query(&[
-                ("thread_id", thread_id.to_string()),
-                ("order", "post_date".to_owned()),
-                ("direction", "desc".to_owned()),
-                ("limit", limit.to_string()),
-            ]))
+            .send_json(
+                self.request(reqwest::Method::GET, "/posts").await.query(&[
+                    ("thread_id", thread_id.to_string()),
+                    ("order", "post_date".to_owned()),
+                    ("direction", "desc".to_owned()),
+                    ("limit", limit.to_string()),
+                ]),
+                true,
+            )
             .await?;
         Ok(response.posts)
     }
@@ -137,13 +232,16 @@ impl LolzClient {
         limit: u32,
     ) -> Result<Vec<PostDto>, LolzError> {
         let response: PostsResponse = self
-            .send_json(self.request(reqwest::Method::GET, "/posts").query(&[
-                ("thread_id", thread_id.to_string()),
-                ("order", "post_date".to_owned()),
-                ("direction", "desc".to_owned()),
-                ("page", page.to_string()),
-                ("limit", limit.to_string()),
-            ]))
+            .send_json(
+                self.request(reqwest::Method::GET, "/posts").await.query(&[
+                    ("thread_id", thread_id.to_string()),
+                    ("order", "post_date".to_owned()),
+                    ("direction", "desc".to_owned()),
+                    ("page", page.to_string()),
+                    ("limit", limit.to_string()),
+                ]),
+                true,
+            )
             .await?;
         Ok(response.posts)
     }
@@ -151,15 +249,23 @@ impl LolzClient {
     /// Fetch forum metadata.
     pub async fn get_forum(&self, forum_id: i64) -> Result<ForumDto, LolzError> {
         let response: ForumResponse = self
-            .send_json(self.request(reqwest::Method::GET, &format!("/forums/{forum_id}")))
+            .send_json(
+                self.request(reqwest::Method::GET, &format!("/forums/{forum_id}"))
+                    .await,
+                true,
+            )
             .await?;
         Ok(response.forum)
     }
 
     /// Bump a thread. Requires the `post` token scope.
     pub async fn bump_thread(&self, thread_id: i64) -> Result<BumpResponse, LolzError> {
-        self.send_json(self.request(reqwest::Method::POST, &format!("/threads/{thread_id}/bump")))
-            .await
+        self.send_json(
+            self.request(reqwest::Method::POST, &format!("/threads/{thread_id}/bump"))
+                .await,
+            false,
+        )
+        .await
     }
 }
 
