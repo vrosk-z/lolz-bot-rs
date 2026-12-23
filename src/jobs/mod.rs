@@ -16,11 +16,3 @@ pub async fn cancellable_sleep(cancel: &CancellationToken, seconds: u64) -> bool
         () = cancel.cancelled() => false,
     }
 }
-
-/// Sleep milliseconds that wakes early when cancellation is requested.
-pub async fn cancellable_sleep_ms(cancel: &CancellationToken, millis: u64) -> bool {
-    tokio::select! {
-        () = tokio::time::sleep(Duration::from_millis(millis)) => true,
-        () = cancel.cancelled() => false,
-    }
-}

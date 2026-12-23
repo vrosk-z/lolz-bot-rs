@@ -145,11 +145,14 @@ pub async fn bump_once(ctx: &AppContext) -> u64 {
         {
             continue;
         }
-        let step = match check_and_bump(ctx, &thread, now).await {
-            Ok(step) => step,
-            Err(error) => {
-                tracing::warn!(thread_id = thread.thread_id, %error, "bump check failed");
-                BumpCheck::Continue
+        let step = {
+            let _guard = ctx.bump_locks.lock(thread.thread_id).await;
+            match check_and_bump(ctx, &thread, now).await {
+                Ok(step) => step,
+                Err(error) => {
+                    tracing::warn!(thread_id = thread.thread_id, %error, "bump check failed");
+                    BumpCheck::Continue
+                }
             }
         };
         if let BumpCheck::RateLimited(wait_secs) = step {
@@ -158,10 +161,34 @@ pub async fn bump_once(ctx: &AppContext) -> u64 {
         }
         tokio::time::sleep(REQUEST_SPACING).await;
     }
+    sync_bump_error_state(ctx, now).await;
     let configured = u64::try_from(settings.bump_poll_interval_sec)
         .unwrap_or(60)
         .clamp(30, 3600);
     rate_limit_wait.map_or(configured, |wait| wait.max(configured).clamp(1, 3600))
+}
+
+async fn sync_bump_error_state(ctx: &AppContext, now: i64) {
+    let rows = match ctx.db.list_bump_threads().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "failed to reload bump threads for status");
+            return;
+        }
+    };
+    let active_error = rows.iter().filter(|row| row.enabled != 0).find_map(|row| {
+        row.last_error
+            .as_deref()
+            .map(str::trim)
+            .filter(|error| !error.is_empty())
+    });
+    let result = match active_error {
+        Some(error) => ctx.db.set_state(STATE_LAST_BUMP_ERROR, error, now).await,
+        None => ctx.db.clear_state(STATE_LAST_BUMP_ERROR).await,
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, "failed to update bumper error state");
+    }
 }
 
 async fn check_and_bump(
@@ -328,12 +355,15 @@ async fn execute_bump_success(
         }
         (Some(fresh), None) => {
             Database::upsert_thread_meta_tx(&mut tx, fresh, now).await?;
+            Database::clear_thread_position_tx(&mut tx, thread_id).await?;
         }
         (None, Some(found)) => {
             Database::upsert_thread_position_tx(&mut tx, &info, found.pos, found.live_pos, now)
                 .await?;
         }
-        (None, None) => {}
+        (None, None) => {
+            Database::clear_thread_position_tx(&mut tx, thread_id).await?;
+        }
     }
     Database::record_bump_success_tx(&mut tx, thread_id, bump_ts, next_available_at, now).await?;
     if enqueue {
@@ -351,6 +381,7 @@ pub async fn manual_bump(
     ctx: &AppContext,
     thread_id: i64,
 ) -> Result<ManualBumpOutcome, ManualBumpError> {
+    let _guard = ctx.bump_locks.lock(thread_id).await;
     let now = now_epoch();
     let dto = ctx.lolz.get_thread(thread_id).await?;
     let info = ThreadInfo::from(&dto);

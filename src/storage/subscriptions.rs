@@ -159,6 +159,33 @@ impl Database {
         Ok(())
     }
 
+    /// Advance cursors only if the subscription still matches the polled snapshot.
+    pub async fn update_subscription_cursors_guarded_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        expected: &Subscription,
+        cursor_post_id: i64,
+        cursor_bump_ts: i64,
+        polled_at: i64,
+    ) -> StorageResult<bool> {
+        let result = sqlx::query(
+            "UPDATE subscriptions SET cursor_post_id = ?, cursor_bump_ts = ?, last_polled_at = ? \
+             WHERE thread_id = ? AND watch_replies = ? AND watch_bumps = ? \
+               AND cursor_post_id = ? AND cursor_bump_ts = ? AND created_at = ?",
+        )
+        .bind(cursor_post_id)
+        .bind(cursor_bump_ts)
+        .bind(polled_at)
+        .bind(expected.thread_id)
+        .bind(expected.watch_replies)
+        .bind(expected.watch_bumps)
+        .bind(expected.cursor_post_id)
+        .bind(expected.cursor_bump_ts)
+        .bind(expected.created_at)
+        .execute(&mut **tx)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// Update cursors and last poll timestamp after a successful poll.
     pub async fn update_subscription_cursors(
         &self,

@@ -75,19 +75,21 @@ impl LolzClient {
         } else {
             MUTATE_INTERVAL
         };
-        let wait = {
-            let mut state = self.limiter.lock().await;
-            let now = Instant::now();
-            let slot = if is_get {
-                &mut state.next_get
-            } else {
-                &mut state.next_mutate
+        loop {
+            let wait = {
+                let mut state = self.limiter.lock().await;
+                let now = Instant::now();
+                let slot = if is_get {
+                    &mut state.next_get
+                } else {
+                    &mut state.next_mutate
+                };
+                if *slot <= now {
+                    *slot = now + interval;
+                    return;
+                }
+                *slot - now
             };
-            let scheduled = (*slot).max(now);
-            *slot = scheduled + interval;
-            scheduled.saturating_duration_since(now)
-        };
-        if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
     }

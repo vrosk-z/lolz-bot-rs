@@ -148,4 +148,13 @@ impl Database {
         .await?;
         Ok(count)
     }
+
+    /// Count permanently failed outbox events that have not been pruned yet.
+    pub async fn failed_outbox_count(&self) -> StorageResult<i64> {
+        let (count,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM outbox WHERE failed_at IS NOT NULL")
+                .fetch_one(self.pool())
+                .await?;
+        Ok(count)
+    }
 }

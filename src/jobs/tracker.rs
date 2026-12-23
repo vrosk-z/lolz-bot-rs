@@ -28,9 +28,20 @@ fn forum_pages_key(forum_id: i64) -> String {
     format!("forum_pages:{forum_id}")
 }
 
+fn forum_baseline_key(forum_id: i64) -> String {
+    format!("forum_baseline:{forum_id}")
+}
+
 struct ListingItem {
     info: ThreadInfo,
     first_post_text: String,
+    page: u32,
+}
+
+struct IngestMeta {
+    previous_pages: Option<u32>,
+    pages: u32,
+    baseline_known: bool,
 }
 
 /// Run the tracker loop until cancelled.
@@ -83,13 +94,13 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
     let mut succeeded = 0usize;
 
     for (index, forum) in forums.iter().enumerate() {
-        // When track_pages increases for this forum, newly included pages must be baselined silently.
         let previous_pages = ctx
             .db
             .get_state(&forum_pages_key(forum.forum_id))
             .await?
             .and_then(|value| value.trim().parse::<u32>().ok());
-        let suppress_new_threads = previous_pages.is_some_and(|prev| pages > prev);
+        let baseline_key = forum_baseline_key(forum.forum_id);
+        let baseline_known = ctx.db.get_state(&baseline_key).await?.is_some();
         let mut items: Vec<ListingItem> = Vec::new();
         let mut seen: HashSet<i64> = HashSet::new();
         let mut failed: Option<(String, bool)> = None;
@@ -116,6 +127,7 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
                             items.push(ListingItem {
                                 info,
                                 first_post_text,
+                                page,
                             });
                         }
                     }
@@ -141,15 +153,18 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
             }
             continue;
         }
-        if items.is_empty() {
-            continue;
-        }
-        match ingest_forum(ctx, forum, &items, now, suppress_new_threads).await {
+        let meta = IngestMeta {
+            previous_pages,
+            pages,
+            baseline_known,
+        };
+        match ingest_forum(ctx, forum, &items, now, &meta).await {
             Ok(recorded) => {
                 succeeded = succeeded.saturating_add(1);
                 ctx.db
                     .set_state(&forum_pages_key(forum.forum_id), &pages.to_string(), now)
                     .await?;
+                ctx.db.set_state(&baseline_key, "1", now).await?;
                 tracing::debug!(
                     forum_id = forum.forum_id,
                     threads = items.len(),
@@ -185,7 +200,7 @@ async fn ingest_forum(
     forum: &TrackedForum,
     items: &[ListingItem],
     now: i64,
-    suppress_new_threads: bool,
+    meta: &IngestMeta,
 ) -> Result<usize, StorageError> {
     let mode = forum.mode()?;
     let watch_new = forum.watches_new();
@@ -209,10 +224,11 @@ async fn ingest_forum(
         .await?
         .is_none()
     {
+        tx.rollback().await.map_err(StorageError::from)?;
         return Ok(0);
     }
     let previous = Database::load_forum_threads_tx(&mut tx, forum.forum_id).await?;
-    let has_baseline = !previous.is_empty();
+    let has_baseline = meta.baseline_known || !previous.is_empty();
     let my_position = Database::best_owned_position_tx(&mut tx, forum.forum_id).await?;
     let mut live_counter: i64 = 0;
     let mut recorded = 0usize;
@@ -230,19 +246,18 @@ async fn ingest_forum(
         present.insert(info.thread_id);
         let existing = previous.get(&info.thread_id);
 
+        let widened_page = meta
+            .previous_pages
+            .is_some_and(|prev| meta.pages > prev && item.page > prev);
         let is_fresh_thread = existing.is_none()
             && has_baseline
-            && !suppress_new_threads
+            && !widened_page
             && watch_new
             && info.is_open
             && (info.post_date == 0
                 || info.post_date >= now.saturating_sub(NEW_THREAD_MAX_AGE_SEC));
         if is_fresh_thread {
-            let forum_title = if forum.title.trim().is_empty() {
-                format!("раздел {}", forum.forum_id)
-            } else {
-                forum.title.clone()
-            };
+            let forum_title = forum.title.trim().to_owned();
             let payload = EventPayload::NewThread {
                 thread_id: info.thread_id,
                 title: info.title.clone(),
@@ -325,16 +340,15 @@ async fn ingest_forum(
                     let alert = match mode {
                         AlertMode::Off => false,
                         AlertMode::All => true,
-                        AlertMode::Above => my_position.map_or_else(
-                            || {
-                                if info.sticky {
-                                    pos <= 10
-                                } else {
-                                    live_pos <= 10
-                                }
-                            },
-                            |(my_pos, _)| pos <= my_pos,
-                        ),
+                        AlertMode::Above => {
+                            let top_ten = if info.sticky {
+                                pos <= 10
+                            } else {
+                                live_pos <= 10
+                            };
+                            let above_mine = my_position.is_some_and(|(my_pos, _)| pos <= my_pos);
+                            top_ten || above_mine
+                        }
                     };
                     if subscribed || alert {
                         let payload = EventPayload::DetectedBump {

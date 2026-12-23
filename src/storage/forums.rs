@@ -82,13 +82,23 @@ impl Database {
         Ok(!existed)
     }
 
-    /// Remove a tracked forum.
+    /// Remove a tracked forum and its listing baseline state.
     pub async fn remove_forum(&self, forum_id: i64) -> StorageResult<bool> {
+        let mut tx = self.begin_immediate().await?;
         let result = sqlx::query("DELETE FROM tracked_forums WHERE forum_id = ?")
             .bind(forum_id)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
-        Ok(result.rows_affected() > 0)
+        let removed = result.rows_affected() > 0;
+        if removed {
+            sqlx::query("DELETE FROM job_state WHERE name = ? OR name = ?")
+                .bind(format!("forum_pages:{forum_id}"))
+                .bind(format!("forum_baseline:{forum_id}"))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(removed)
     }
 
     /// Update a forum alert mode.

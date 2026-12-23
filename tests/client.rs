@@ -159,3 +159,31 @@ async fn check_accepts_minimal_read() {
     client_for(&server).check().await.expect("check ok");
     mock.assert_async().await;
 }
+
+#[tokio::test]
+async fn rechecks_rate_limit_after_sleeping() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("GET", "/threads/1")
+        .with_status(200)
+        .with_header("x-ratelimit-remaining", "0")
+        .with_header("x-ratelimit-reset", "1")
+        .with_body(r#"{"thread":{"thread_id":1,"node_id":1039,"title":"T","view_url":"https://lolz.team/threads/1/"}}"#)
+        .expect(2)
+        .create_async()
+        .await;
+    let client = Arc::new(client_for(&server));
+    let started = Instant::now();
+    let (first, second) = tokio::join!(client.get_thread(1), client.get_thread(1));
+    first.expect("first");
+    second.expect("second");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(800),
+        "sleeping request ignored updated rate limit: {elapsed:?}"
+    );
+    mock.assert_async().await;
+}

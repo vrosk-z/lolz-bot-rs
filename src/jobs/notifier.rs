@@ -76,7 +76,9 @@ pub async fn notify_once(ctx: &AppContext) -> Result<(), crate::storage::Storage
         {
             Ok(_) => {
                 ctx.db.mark_outbox_delivered(event.id, now).await?;
-                ctx.db.clear_state(STATE_LAST_NOTIFY_ERROR).await?;
+                if ctx.db.failed_outbox_count().await? == 0 {
+                    ctx.db.clear_state(STATE_LAST_NOTIFY_ERROR).await?;
+                }
             }
             Err(error) => {
                 handle_delivery_error(ctx, event.id, event.attempts, error, now).await?;
@@ -108,7 +110,7 @@ async fn handle_delivery_error(
             .await?;
         now.saturating_add(60)
     } else if let Some(retry_after) = error.retry_after() {
-        let delay = i64::from(retry_after).clamp(1, 60);
+        let delay = i64::from(retry_after.max(1));
         tracing::warn!(
             outbox_id,
             delay,

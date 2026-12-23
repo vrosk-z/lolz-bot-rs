@@ -27,6 +27,8 @@ enum PollError {
     ThreadFetch(LolzError),
     #[error("posts fetch failed: {0}")]
     PostsFetch(LolzError),
+    #[error("reply backlog exceeds the per-poll fetch limit")]
+    ReplyBacklog,
     #[error(transparent)]
     Storage(#[from] StorageError),
 }
@@ -148,6 +150,7 @@ async fn poll_subscription(
     if events.replies && (info.last_post_id > subscription.cursor_post_id || info.last_post_id == 0)
     {
         let mut posts = Vec::new();
+        let mut reached_boundary = false;
         for page in 1..=MAX_POST_PAGES {
             let batch = match if page == 1 {
                 ctx.lolz
@@ -170,8 +173,15 @@ async fn poll_subscription(
             let oldest = batch.iter().map(|post| post.post_id).min().unwrap_or(0);
             posts.extend(batch);
             if count < POSTS_LIMIT as usize || oldest <= subscription.cursor_post_id {
+                reached_boundary = true;
                 break;
             }
+        }
+        if !reached_boundary {
+            ctx.db
+                .mark_subscription_polled(subscription.thread_id, now)
+                .await?;
+            return Err(PollError::ReplyBacklog);
         }
         let mut fresh: Vec<ReplyPreview> = posts
             .iter()
@@ -186,12 +196,6 @@ async fn poll_subscription(
             .collect();
         fresh.sort_by_key(|post| post.post_id);
         fresh.dedup_by_key(|post| post.post_id);
-        let max_fetched = fresh
-            .iter()
-            .map(|post| post.post_id)
-            .chain(std::iter::once(info.last_post_id))
-            .max()
-            .unwrap_or(0);
         for chunk in fresh.chunks(MAX_DIGEST_POSTS) {
             pending.push(EventPayload::NewReplies {
                 thread_id: info.thread_id,
@@ -200,6 +204,12 @@ async fn poll_subscription(
                 posts: chunk.to_vec(),
             });
         }
+        let max_fetched = posts
+            .iter()
+            .map(|post| post.post_id)
+            .filter(|post_id| *post_id > cursor_post_id)
+            .max()
+            .unwrap_or(cursor_post_id);
         cursor_post_id = max_fetched;
     }
 
@@ -211,18 +221,22 @@ async fn poll_subscription(
         tx.rollback().await.map_err(StorageError::from)?;
         return Ok(());
     }
-    Database::upsert_thread_meta_tx(&mut tx, &info, now).await?;
-    for payload in &pending {
-        Database::enqueue_event_tx(&mut tx, payload, now).await?;
-    }
-    Database::update_subscription_cursors_tx(
+    let updated = Database::update_subscription_cursors_guarded_tx(
         &mut tx,
-        subscription.thread_id,
+        subscription,
         cursor_post_id,
         cursor_bump_ts,
         now,
     )
     .await?;
+    if !updated {
+        tx.rollback().await.map_err(StorageError::from)?;
+        return Ok(());
+    }
+    Database::upsert_thread_meta_tx(&mut tx, &info, now).await?;
+    for payload in &pending {
+        Database::enqueue_event_tx(&mut tx, payload, now).await?;
+    }
     tx.commit().await.map_err(StorageError::from)?;
     Ok(())
 }

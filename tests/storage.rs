@@ -431,3 +431,50 @@ async fn prune_stale_data_keeps_recent_and_referenced_rows() {
         .expect("outbox count");
     assert_eq!(outbox_rows, 0);
 }
+
+#[tokio::test]
+async fn guarded_cursor_update_rejects_stale_subscription_snapshot() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.upsert_subscription(600, WatchEvents::ALL, 100, 200, now)
+        .await
+        .expect("subscribe");
+    let stale = db
+        .get_subscription(600)
+        .await
+        .expect("get")
+        .expect("subscription");
+    db.upsert_subscription(600, WatchEvents::ALL, 300, 400, now)
+        .await
+        .expect("concurrent watch reset");
+
+    let mut tx = db.begin_immediate().await.expect("tx");
+    let updated =
+        Database::update_subscription_cursors_guarded_tx(&mut tx, &stale, 999, 999, now + 1)
+            .await
+            .expect("guarded update");
+    tx.commit().await.expect("commit");
+    assert!(!updated);
+    let current = db
+        .get_subscription(600)
+        .await
+        .expect("get")
+        .expect("subscription");
+    assert_eq!(current.cursor_post_id, 300);
+    assert_eq!(current.cursor_bump_ts, 400);
+
+    let mut tx = db.begin_immediate().await.expect("tx");
+    let updated =
+        Database::update_subscription_cursors_guarded_tx(&mut tx, &current, 999, 999, now + 1)
+            .await
+            .expect("guarded update");
+    tx.commit().await.expect("commit");
+    assert!(updated);
+    let saved = db
+        .get_subscription(600)
+        .await
+        .expect("get")
+        .expect("subscription");
+    assert_eq!(saved.cursor_post_id, 999);
+    assert_eq!(saved.last_polled_at, Some(now + 1));
+}
