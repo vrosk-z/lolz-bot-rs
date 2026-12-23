@@ -437,9 +437,9 @@ fn renders_lists_status_and_styled_actions() {
     let forums_view = render_forum_detail(&forums[0], Lang::Ru);
     assert!(forums_view.text.contains("выше меня"));
     let kb = forums_view.keyboard.expect("kb");
-    assert_eq!(kb.inline_keyboard[1][0].style, Some(ButtonStyle::Danger));
+    assert_eq!(kb.inline_keyboard[2][0].style, Some(ButtonStyle::Danger));
     assert_eq!(
-        kb.inline_keyboard[1][0].callback_data.as_deref(),
+        kb.inline_keyboard[2][0].callback_data.as_deref(),
         Some("fdel:1039")
     );
 
@@ -541,7 +541,7 @@ fn renders_thread_card_and_bump_confirm_styles() {
         auto_bump: true,
         pos: Some(2),
     };
-    let view = render_thread_card(&card, Lang::Ru, 180);
+    let view = render_thread_card(&card, Lang::Ru, 180, 1_700_000_100);
     let kb = view.keyboard.expect("keyboard");
     assert_eq!(kb.inline_keyboard[0][0].style, Some(ButtonStyle::Primary));
     assert_eq!(kb.inline_keyboard[1][0].style, Some(ButtonStyle::Danger));

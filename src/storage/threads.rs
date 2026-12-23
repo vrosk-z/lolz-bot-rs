@@ -183,6 +183,18 @@ impl Database {
         Ok(())
     }
 
+    /// Clear cached listing positions for a thread that left the tracked pages.
+    pub async fn clear_thread_position_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        thread_id: i64,
+    ) -> StorageResult<()> {
+        sqlx::query("UPDATE threads SET pos = NULL, live_pos = NULL WHERE thread_id = ?")
+            .bind(thread_id)
+            .execute(&mut **tx)
+            .await?;
+        Ok(())
+    }
+
     /// Load cached threads for a forum inside a transaction.
     pub async fn load_forum_threads_tx(
         tx: &mut Transaction<'_, Sqlite>,
@@ -231,7 +243,7 @@ impl Database {
             "SELECT pos, live_pos FROM threads \
              WHERE forum_id = ? AND pos IS NOT NULL AND live_pos IS NOT NULL \
                AND thread_id IN (SELECT thread_id FROM bump_threads WHERE enabled = 1) \
-             ORDER BY live_pos ASC LIMIT 1",
+             ORDER BY pos ASC LIMIT 1",
         )
         .bind(forum_id)
         .fetch_optional(&mut **tx)

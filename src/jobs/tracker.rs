@@ -13,9 +13,7 @@ use crate::domain::text::clean_multiline;
 use crate::domain::thread::ThreadInfo;
 use crate::lolz::LolzError;
 use crate::storage::forums::TrackedForum;
-use crate::storage::state::{
-    STATE_LAST_PRUNE_AT, STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR, STATE_LAST_TRACK_PAGES,
-};
+use crate::storage::state::{STATE_LAST_PRUNE_AT, STATE_LAST_TRACK_AT, STATE_LAST_TRACK_ERROR};
 use crate::storage::subscriptions::Subscription;
 use crate::storage::threads::BumpEventInput;
 use crate::storage::{now_epoch, Database, StorageError};
@@ -25,6 +23,10 @@ const REQUEST_SPACING: Duration = Duration::from_millis(250);
 const NEW_THREAD_MAX_AGE_SEC: i64 = 24 * 3600;
 const NEW_THREAD_TEXT_LIMIT: usize = 3000;
 const PRUNE_INTERVAL_SEC: i64 = 86_400;
+
+fn forum_pages_key(forum_id: i64) -> String {
+    format!("forum_pages:{forum_id}")
+}
 
 struct ListingItem {
     info: ThreadInfo,
@@ -77,17 +79,17 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
     let settings = ctx.db.runtime_settings().await?;
     let forums = ctx.db.list_forums().await?;
     let pages = u32::try_from(settings.track_pages).unwrap_or(1).clamp(1, 5);
-    let previous_pages = ctx
-        .db
-        .get_state_i64(STATE_LAST_TRACK_PAGES)
-        .await?
-        .and_then(|value| u32::try_from(value).ok());
-    // When track_pages increases, threads on the newly included pages must be baselined silently.
-    let suppress_new_threads = previous_pages.is_some_and(|prev| pages > prev);
     let mut last_error: Option<String> = None;
     let mut succeeded = 0usize;
 
     for (index, forum) in forums.iter().enumerate() {
+        // When track_pages increases for this forum, newly included pages must be baselined silently.
+        let previous_pages = ctx
+            .db
+            .get_state(&forum_pages_key(forum.forum_id))
+            .await?
+            .and_then(|value| value.trim().parse::<u32>().ok());
+        let suppress_new_threads = previous_pages.is_some_and(|prev| pages > prev);
         let mut items: Vec<ListingItem> = Vec::new();
         let mut seen: HashSet<i64> = HashSet::new();
         let mut failed: Option<(String, bool)> = None;
@@ -145,6 +147,9 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
         match ingest_forum(ctx, forum, &items, now, suppress_new_threads).await {
             Ok(recorded) => {
                 succeeded = succeeded.saturating_add(1);
+                ctx.db
+                    .set_state(&forum_pages_key(forum.forum_id), &pages.to_string(), now)
+                    .await?;
                 tracing::debug!(
                     forum_id = forum.forum_id,
                     threads = items.len(),
@@ -167,9 +172,6 @@ pub async fn track_once(ctx: &AppContext) -> Result<(), StorageError> {
     }
 
     if last_error.is_none() {
-        ctx.db
-            .set_state_i64(STATE_LAST_TRACK_PAGES, i64::from(pages), now)
-            .await?;
         ctx.db.clear_state(STATE_LAST_TRACK_ERROR).await?;
     }
     if forums.is_empty() || succeeded > 0 {
@@ -203,21 +205,29 @@ async fn ingest_forum(
         .collect();
 
     let mut tx = ctx.db.begin_immediate().await?;
+    if Database::get_forum_tx(&mut tx, forum.forum_id)
+        .await?
+        .is_none()
+    {
+        return Ok(0);
+    }
     let previous = Database::load_forum_threads_tx(&mut tx, forum.forum_id).await?;
     let has_baseline = !previous.is_empty();
     let my_position = Database::best_owned_position_tx(&mut tx, forum.forum_id).await?;
     let mut live_counter: i64 = 0;
     let mut recorded = 0usize;
+    let mut present: HashSet<i64> = HashSet::with_capacity(items.len());
 
     for (index, item) in items.iter().enumerate() {
         let info = &item.info;
         let pos = i64::try_from(index.saturating_add(1)).unwrap_or(i64::MAX);
         let live_pos = if info.sticky {
-            0
+            pos
         } else {
             live_counter = live_counter.saturating_add(1);
             live_counter
         };
+        present.insert(info.thread_id);
         let existing = previous.get(&info.thread_id);
 
         let is_fresh_thread = existing.is_none()
@@ -347,6 +357,11 @@ async fn ingest_forum(
             }
         }
         Database::upsert_thread_position_tx(&mut tx, info, pos, live_pos, now).await?;
+    }
+    for thread_id in previous.keys() {
+        if !present.contains(thread_id) {
+            Database::clear_thread_position_tx(&mut tx, *thread_id).await?;
+        }
     }
 
     tx.commit().await?;

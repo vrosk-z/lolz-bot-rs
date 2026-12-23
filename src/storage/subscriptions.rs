@@ -85,6 +85,19 @@ impl Database {
         .await?)
     }
 
+    /// Fetch one subscription inside a transaction.
+    pub async fn get_subscription_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        thread_id: i64,
+    ) -> StorageResult<Option<Subscription>> {
+        Ok(sqlx::query_as(
+            "SELECT thread_id, watch_replies, watch_bumps, cursor_post_id, cursor_bump_ts, created_at, last_polled_at FROM subscriptions WHERE thread_id = ?",
+        )
+        .bind(thread_id)
+        .fetch_optional(&mut **tx)
+        .await?)
+    }
+
     /// Fetch one subscription.
     pub async fn get_subscription(&self, thread_id: i64) -> StorageResult<Option<Subscription>> {
         Ok(sqlx::query_as(

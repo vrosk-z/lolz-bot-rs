@@ -211,9 +211,18 @@ async fn check_and_bump(
         return Ok(BumpCheck::Continue);
     }
 
+    let still_enabled = ctx
+        .db
+        .get_bump_thread(thread.thread_id)
+        .await?
+        .is_some_and(|row| row.enabled != 0);
+    if !still_enabled {
+        return Ok(BumpCheck::Continue);
+    }
+
     match ctx.lolz.bump_thread(thread.thread_id).await {
         Ok(_) => {
-            execute_bump_success(ctx, thread.thread_id, info, now).await?;
+            execute_bump_success(ctx, thread.thread_id, info, now, true).await?;
             ctx.db.clear_state(STATE_LAST_BUMP_ERROR).await?;
             tracing::info!(thread_id = thread.thread_id, "auto-bumped thread");
             Ok(BumpCheck::Continue)
@@ -266,6 +275,7 @@ async fn execute_bump_success(
     thread_id: i64,
     previous: ThreadInfo,
     now: i64,
+    enqueue: bool,
 ) -> Result<EventPayload, StorageError> {
     let fresh = match ctx.lolz.get_thread(thread_id).await {
         Ok(dto) => Some(ThreadInfo::from(&dto)),
@@ -315,7 +325,9 @@ async fn execute_bump_success(
         (None, None) => {}
     }
     Database::record_bump_success_tx(&mut tx, thread_id, bump_ts, next_available_at, now).await?;
-    Database::enqueue_event_tx(&mut tx, &payload, now).await?;
+    if enqueue {
+        Database::enqueue_event_tx(&mut tx, &payload, now).await?;
+    }
     tx.commit().await?;
     Ok(payload)
 }
@@ -339,7 +351,7 @@ pub async fn manual_bump(
 
     match ctx.lolz.bump_thread(thread_id).await {
         Ok(_) => {
-            let payload = execute_bump_success(ctx, thread_id, info, now).await?;
+            let payload = execute_bump_success(ctx, thread_id, info, now, false).await?;
             ctx.db.clear_state(STATE_LAST_BUMP_ERROR).await?;
             Ok(ManualBumpOutcome::Bumped { payload })
         }

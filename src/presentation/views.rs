@@ -5,7 +5,7 @@ use frankenstein::types::InlineKeyboardMarkup;
 use crate::domain::callback::Callback;
 use crate::domain::event::EventPayload;
 use crate::domain::i18n::Lang;
-use crate::domain::settings::QuietHours;
+use crate::domain::settings::{AlertMode, QuietHours};
 use crate::domain::subscription::WatchEvents;
 use crate::domain::text::{
     format_duration, html_attr_escape, html_escape, html_escape_limited, truncate_chars,
@@ -526,10 +526,13 @@ pub fn render_menu(data: &MenuData, _now: i64) -> RenderedView {
     let pause_btn = if data.paused {
         success_callback_button(
             lang.pick("Возобновить", "Resume"),
-            Callback::TogglePause.encode(),
+            Callback::SetPaused(false).encode(),
         )
     } else {
-        callback_button(lang.pick("Пауза", "Pause"), Callback::TogglePause.encode())
+        callback_button(
+            lang.pick("Пауза", "Pause"),
+            Callback::SetPaused(true).encode(),
+        )
     };
     let kb = vec![
         vec![
@@ -732,8 +735,16 @@ pub fn render_recent_bumps(
                         || "-".to_owned(),
                         |value| format_duration(Some(value), lang),
                     );
+                let thread_title = if row.title.trim().is_empty() {
+                    format!("<code>{}</code>", row.thread_id)
+                } else {
+                    title_link(
+                        &truncate_chars(row.title.trim(), 36),
+                        &format!("https://lolz.team/threads/{}/", row.thread_id),
+                    )
+                };
                 format!(
-                    "<tr><td><code>{}</code></td><td><b>{}</b></td><td>{pos}</td><td><code>{interval}</code></td></tr>",
+                    "<tr><td><code>{}</code></td><td>{thread_title}</td><td><b>{}</b></td><td>{pos}</td><td><code>{interval}</code></td></tr>",
                     fmt_datetime(Some(row.bump_ts), offset_min),
                     html_escape(&row.username),
                 )
@@ -741,8 +752,9 @@ pub fn render_recent_bumps(
             .collect::<Vec<_>>()
             .join("");
         html.push_str(&format!(
-            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
+            "<table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{body}</tbody></table>",
             lang.pick("Время", "Time"),
+            lang.pick("Тема", "Thread"),
             lang.pick("Юзер", "User"),
             lang.pick("Поз.", "Move"),
             lang.pick("Интервал", "Interval"),
@@ -892,11 +904,11 @@ pub fn render_subscription_detail(
     kb.push(vec![
         callback_button(
             replies_label,
-            Callback::ToggleSubscriptionReplies(sub.thread_id).encode(),
+            Callback::SetSubscriptionReplies(sub.thread_id, !events.replies).encode(),
         ),
         callback_button(
             bumps_label,
-            Callback::ToggleSubscriptionBumps(sub.thread_id).encode(),
+            Callback::SetSubscriptionBumps(sub.thread_id, !events.bumps).encode(),
         ),
     ]);
     kb.push(vec![
@@ -1039,14 +1051,27 @@ pub fn render_forum_detail(forum: &TrackedForum, lang: Lang) -> RenderedView {
     } else {
         lang.pick("Новые темы: выкл", "New threads: off")
     };
+    let alert_button = |mode: AlertMode, label: &str| {
+        let data = Callback::SetForumAlert(forum.forum_id, mode).encode();
+        if forum.mode().ok() == Some(mode) {
+            primary_callback_button(label, data)
+        } else {
+            callback_button(label, data)
+        }
+    };
     let kb = vec![
         vec![
-            callback_button(
-                lang.pick("Бампы: сменить режим", "Bumps: change mode"),
-                Callback::CycleForumAlert(forum.forum_id).encode(),
+            alert_button(AlertMode::Off, lang.pick("Бампы: выкл", "Bumps: off")),
+            alert_button(
+                AlertMode::Above,
+                lang.pick("Бампы: выше меня", "Bumps: above me"),
             ),
-            callback_button(new_label, Callback::ToggleForumNew(forum.forum_id).encode()),
+            alert_button(AlertMode::All, lang.pick("Бампы: все", "Bumps: all")),
         ],
+        vec![callback_button(
+            new_label,
+            Callback::SetForumNew(forum.forum_id, !forum.watches_new()).encode(),
+        )],
         vec![
             danger_callback_button(
                 lang.pick("Удалить раздел", "Remove forum"),
@@ -1131,34 +1156,42 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
     let pause_btn = if settings.paused {
         success_callback_button(
             lang.pick("Возобновить уведомления", "Resume notifications"),
-            Callback::SettingsPause.encode(),
+            Callback::SetSettingsPaused(false).encode(),
         )
     } else {
         callback_button(
             lang.pick("Пауза уведомлений", "Pause notifications"),
-            Callback::SettingsPause.encode(),
+            Callback::SetSettingsPaused(true).encode(),
         )
     };
+    let ru_button = if lang == Lang::Ru {
+        primary_callback_button("Русский", Callback::SetSettingsLang(Lang::Ru).encode())
+    } else {
+        callback_button("Русский", Callback::SetSettingsLang(Lang::Ru).encode())
+    };
+    let en_button = if lang == Lang::En {
+        primary_callback_button("English", Callback::SetSettingsLang(Lang::En).encode())
+    } else {
+        callback_button("English", Callback::SetSettingsLang(Lang::En).encode())
+    };
     let kb = vec![
+        vec![ru_button, en_button],
         vec![
-            callback_button(
-                lang.pick("Язык: Русский", "Language: English"),
-                Callback::SettingsLang.encode(),
-            ),
             callback_button(
                 lang.pick("Часовой пояс", "Timezone"),
                 Callback::TimezonePicker.encode(),
             ),
-        ],
-        vec![
             callback_button(
                 lang.pick("Тихие часы", "Quiet hours"),
                 Callback::EditQuietHours.encode(),
             ),
+        ],
+        vec![
             callback_button(
                 lang.pick("Сменить токен", "Change token"),
                 Callback::TokenHelp.encode(),
             ),
+            pause_btn,
         ],
         vec![
             callback_button(
@@ -1180,7 +1213,7 @@ pub fn render_settings(settings: &RuntimeSettings) -> RenderedView {
                 Callback::EditBumpInterval.encode(),
             ),
         ],
-        vec![pause_btn, menu_btn(lang)],
+        vec![menu_btn(lang)],
     ];
     RenderedView::with_keyboard(html, keyboard(kb))
 }
@@ -1469,12 +1502,12 @@ pub fn render_bump_thread_detail(
     if view.enabled {
         actions.push(callback_button(
             lang.pick("Выключить", "Disable"),
-            Callback::ToggleBumpEnabled(view.thread_id).encode(),
+            Callback::SetBumpEnabled(view.thread_id, false).encode(),
         ));
     } else {
         actions.push(success_callback_button(
             lang.pick("Включить", "Enable"),
-            Callback::ToggleBumpEnabled(view.thread_id).encode(),
+            Callback::SetBumpEnabled(view.thread_id, true).encode(),
         ));
     }
     kb.push(actions);
@@ -1695,7 +1728,12 @@ pub fn render_status(data: &StatusData) -> RenderedView {
 
 /// Thread card view.
 #[must_use]
-pub fn render_thread_card(card: &ThreadCard, lang: Lang, offset_min: i64) -> RenderedView {
+pub fn render_thread_card(
+    card: &ThreadCard,
+    lang: Lang,
+    offset_min: i64,
+    now: i64,
+) -> RenderedView {
     let info = &card.info;
     let status = if info.sticky {
         lang.pick("закреп", "pinned")
@@ -1785,7 +1823,7 @@ pub fn render_thread_card(card: &ThreadCard, lang: Lang, offset_min: i64) -> Ren
         )
     };
     let mut actions = vec![watch_btn];
-    if card.auto_bump {
+    if card.auto_bump && info.bump_can && info.bump_next_available.is_none_or(|next| next <= now) {
         actions.push(primary_callback_button(
             lang.pick("Бампнуть сейчас", "Bump now"),
             Callback::BumpConfirm(info.thread_id).encode(),
@@ -1827,7 +1865,10 @@ pub fn render_bump_confirm(info: &ThreadInfo, lang: Lang, offset_min: i64) -> Re
             lang.pick("Да, бампнуть", "Yes, bump"),
             Callback::BumpNow(info.thread_id).encode(),
         ),
-        callback_button(lang.pick("Отмена", "Cancel"), Callback::Menu.encode()),
+        callback_button(
+            lang.pick("Отмена", "Cancel"),
+            Callback::BumpThread(info.thread_id).encode(),
+        ),
     ]];
     RenderedView::with_keyboard(html, keyboard(rows))
 }

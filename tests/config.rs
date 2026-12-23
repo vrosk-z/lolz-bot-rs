@@ -111,3 +111,39 @@ fn custom_base_urls_are_trimmed() {
     assert_eq!(config.tg_api_base_url, "http://127.0.0.1:9001");
     assert_eq!(config.db_path.to_str(), Some("/tmp/test.db"));
 }
+
+#[test]
+fn rejects_plain_http_and_non_origin_base_urls() {
+    let mut map = valid_map();
+    map.insert(
+        "LOLZ_API_BASE_URL".to_owned(),
+        "http://example.com".to_owned(),
+    );
+    assert!(matches!(
+        Config::from_map(&map),
+        Err(ConfigError::Invalid {
+            variable: "LOLZ_API_BASE_URL",
+            ..
+        })
+    ));
+
+    let mut map = valid_map();
+    map.insert(
+        "LOLZ_API_BASE_URL".to_owned(),
+        "https://example.com/api?token=x".to_owned(),
+    );
+    assert!(matches!(
+        Config::from_map(&map),
+        Err(ConfigError::Invalid {
+            variable: "LOLZ_API_BASE_URL",
+            ..
+        })
+    ));
+
+    let mut map = valid_map();
+    map.insert(
+        "LOLZ_API_BASE_URL".to_owned(),
+        "http://127.0.0.1:18080".to_owned(),
+    );
+    assert!(Config::from_map(&map).is_ok());
+}

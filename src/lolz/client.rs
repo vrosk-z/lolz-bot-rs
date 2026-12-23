@@ -129,6 +129,25 @@ impl LolzClient {
         Ok(response.posts)
     }
 
+    /// Fetch one page of the newest posts of a thread.
+    pub async fn get_posts_page(
+        &self,
+        thread_id: i64,
+        page: u32,
+        limit: u32,
+    ) -> Result<Vec<PostDto>, LolzError> {
+        let response: PostsResponse = self
+            .send_json(self.request(reqwest::Method::GET, "/posts").query(&[
+                ("thread_id", thread_id.to_string()),
+                ("order", "post_date".to_owned()),
+                ("direction", "desc".to_owned()),
+                ("page", page.to_string()),
+                ("limit", limit.to_string()),
+            ]))
+            .await?;
+        Ok(response.posts)
+    }
+
     /// Fetch forum metadata.
     pub async fn get_forum(&self, forum_id: i64) -> Result<ForumDto, LolzError> {
         let response: ForumResponse = self

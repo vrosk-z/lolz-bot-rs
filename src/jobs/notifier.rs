@@ -9,6 +9,7 @@ use crate::domain::event::EventPayload;
 use crate::presentation::time::minute_of_day;
 use crate::presentation::views::render_event;
 use crate::storage::now_epoch;
+use crate::storage::state::STATE_NOTIFIER_BACKOFF_UNTIL;
 use crate::telegram::TelegramError;
 
 const BATCH_LIMIT: i64 = 10;
@@ -30,6 +31,11 @@ pub async fn run_notifier(ctx: Arc<AppContext>, cancel: CancellationToken) {
 /// Deliver all due outbox events once.
 pub async fn notify_once(ctx: &AppContext) -> Result<(), crate::storage::StorageError> {
     let now = now_epoch();
+    if let Some(until) = ctx.db.get_state_i64(STATE_NOTIFIER_BACKOFF_UNTIL).await? {
+        if now < until {
+            return Ok(());
+        }
+    }
     let settings = ctx.db.runtime_settings().await?;
     if settings.paused {
         return Ok(());
@@ -84,7 +90,7 @@ async fn handle_delivery_error(
     error: TelegramError,
     now: i64,
 ) -> Result<(), crate::storage::StorageError> {
-    if error.is_unauthorized() {
+    let until = if error.is_unauthorized() {
         tracing::error!(
             outbox_id,
             "telegram rejected the bot token; delaying delivery"
@@ -92,9 +98,8 @@ async fn handle_delivery_error(
         ctx.db
             .retry_outbox_later(outbox_id, now.saturating_add(60))
             .await?;
-        return Ok(());
-    }
-    if let Some(retry_after) = error.retry_after() {
+        now.saturating_add(60)
+    } else if let Some(retry_after) = error.retry_after() {
         let delay = i64::from(retry_after).clamp(1, 60);
         tracing::warn!(
             outbox_id,
@@ -104,19 +109,24 @@ async fn handle_delivery_error(
         ctx.db
             .retry_outbox_later(outbox_id, now.saturating_add(delay))
             .await?;
-        return Ok(());
-    }
-    let exponent = u32::try_from(attempts).unwrap_or(0).min(7);
-    let delay = 5_i64.saturating_mul(1_i64 << exponent).min(600);
-    tracing::warn!(outbox_id, %error, delay, "notification delivery failed");
+        now.saturating_add(delay)
+    } else {
+        let exponent = u32::try_from(attempts).unwrap_or(0).min(7);
+        let delay = 5_i64.saturating_mul(1_i64 << exponent).min(600);
+        tracing::warn!(outbox_id, %error, delay, "notification delivery failed");
+        ctx.db
+            .record_outbox_failure(
+                outbox_id,
+                now,
+                now.saturating_add(delay),
+                &error.to_string(),
+                MAX_ATTEMPTS,
+            )
+            .await?;
+        now.saturating_add(delay)
+    };
     ctx.db
-        .record_outbox_failure(
-            outbox_id,
-            now,
-            now.saturating_add(delay),
-            &error.to_string(),
-            MAX_ATTEMPTS,
-        )
+        .set_state(STATE_NOTIFIER_BACKOFF_UNTIL, &until.to_string(), now)
         .await?;
     Ok(())
 }

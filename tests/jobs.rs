@@ -374,7 +374,7 @@ async fn manual_bump_reports_outcome_without_outbox_duplicate() {
         }
         other => panic!("unexpected outcome: {other:?}"),
     }
-    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+    assert_eq!(db.pending_outbox_count().await.expect("outbox"), 0);
 
     let mut cooling = Server::new_async().await;
     let _get = cooling
@@ -912,4 +912,82 @@ async fn tracker_suppresses_new_thread_alerts_when_track_pages_increases() {
         db.pending_outbox_count().await.expect("no widening spam"),
         0
     );
+}
+
+#[tokio::test]
+async fn notifier_rate_limit_blocks_following_events_globally() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    for thread_id in [21_i64, 22] {
+        db.enqueue_event(
+            &EventPayload::ThreadBumped {
+                thread_id,
+                title: "T".to_owned(),
+                view_url: format!("https://lolz.team/threads/{thread_id}/"),
+                forum_id: 1039,
+                user_id: 2,
+                username: "u".to_owned(),
+                bump_ts: now,
+            },
+            now,
+        )
+        .await
+        .expect("enqueue");
+    }
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("POST", "/botTESTTOKEN/sendRichMessage")
+        .with_status(429)
+        .with_body(
+            r#"{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":5}}"#,
+        )
+        .expect(1)
+        .create_async()
+        .await;
+    let ctx = context(&db, "http://127.0.0.1:9", &server.url());
+    notify_once(&ctx).await.expect("first rate limited");
+    notify_once(&ctx).await.expect("backoff skips");
+    mock.assert_async().await;
+    assert_eq!(db.pending_outbox_count().await.expect("pending"), 2);
+}
+
+#[tokio::test]
+async fn poller_splits_large_reply_batches_into_multiple_digests() {
+    let (_dir, db) = open_db().await;
+    let now = now_epoch();
+    db.upsert_subscription(206, WatchEvents::ALL, 0, 2000, now)
+        .await
+        .expect("subscribe");
+    let mut server = Server::new_async().await;
+    let _thread_mock = server
+        .mock("GET", "/threads/206")
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"thread":{}}}"#,
+            thread_json(206, 2000, false, None)
+        ))
+        .create_async()
+        .await;
+    let posts: Vec<String> = (1..=15)
+        .map(|id| {
+            format!(
+                r#"{{"post_id":{id},"thread_id":206,"user_id":8,"username":"u","post_date":{id},"message_plain_text":"m{id}","is_first_post":false}}"#
+            )
+        })
+        .collect();
+    let _posts_mock = server
+        .mock("GET", "/posts")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_body(format!(r#"{{"posts":[{}]}}"#, posts.join(",")))
+        .create_async()
+        .await;
+    let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
+    poll_once(&ctx).await.expect("poll");
+    let due = db.due_outbox(now + 1, 10).await.expect("due");
+    assert_eq!(due.len(), 2);
+    assert_eq!(due[0].dedup_key, "replies:206:10");
+    assert_eq!(due[1].dedup_key, "replies:206:15");
+    let sub = db.get_subscription(206).await.expect("get").expect("sub");
+    assert_eq!(sub.cursor_post_id, 60);
 }

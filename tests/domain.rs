@@ -76,7 +76,7 @@ proptest! {
     }
 
     #[test]
-    fn callback_round_trips(kind in 0_u8..48, id in 1_i64..1_000_000_000) {
+    fn callback_round_trips(kind in 0_u8..49, id in 1_i64..1_000_000_000) {
         let callback = match kind {
             0 => Callback::Menu,
             1 => Callback::Positions,
@@ -85,12 +85,12 @@ proptest! {
             4 => Callback::Subscriptions,
             5 => Callback::ToggleWatch(id),
             6 => Callback::Forums,
-            7 => Callback::CycleForumAlert(id),
-            8 => Callback::ToggleForumNew(id),
+            7 => Callback::SetForumAlert(id, AlertMode::Above),
+            8 => Callback::SetForumNew(id, true),
             9 => Callback::RemoveForum(id),
             10 => Callback::Settings,
             11 => Callback::Status,
-            12 => Callback::TogglePause,
+            12 => Callback::SetPaused(true),
             13 => Callback::ToggleLang,
             14 => Callback::SetLang(Lang::Ru),
             15 => Callback::SetLang(Lang::En),
@@ -105,7 +105,7 @@ proptest! {
             24 => Callback::ConfirmRemoveSubscription(id),
             25 => Callback::BumpThreads,
             26 => Callback::BumpThread(id),
-            27 => Callback::ToggleBumpEnabled(id),
+            27 => Callback::SetBumpEnabled(id, true),
             28 => Callback::BumpAddStart,
             29 => Callback::CancelDialogue,
             30 => Callback::Help,
@@ -115,16 +115,17 @@ proptest! {
             34 => Callback::SubscriptionList,
             35 => Callback::SubscriptionDetail(id),
             36 => Callback::SubscriptionAddStart,
-            37 => Callback::ToggleSubscriptionReplies(id),
-            38 => Callback::ToggleSubscriptionBumps(id),
-            39 => Callback::SettingsLang,
-            40 => Callback::SettingsPause,
+            37 => Callback::SetSubscriptionReplies(id, false),
+            38 => Callback::SetSubscriptionBumps(id, false),
+            39 => Callback::SetSettingsLang(Lang::Ru),
+            40 => Callback::SetSettingsPaused(false),
             41 => Callback::TimezonePicker,
             42 => Callback::SetTimezone((id % 1200) - 600),
             43 => Callback::EditQuietHours,
             44 => Callback::EditSubInterval,
             45 => Callback::EditTrackInterval,
             46 => Callback::EditTrackPages,
+            47 => Callback::SetSettingsLang(Lang::En),
             _ => Callback::EditBumpInterval,
         };
         let encoded = callback.encode();

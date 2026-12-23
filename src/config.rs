@@ -85,8 +85,27 @@ fn required<'a>(
 
 fn validate_base_url(raw: &str, variable: &'static str) -> Result<String, ConfigError> {
     let url = Url::parse(raw).map_err(|_| invalid(variable, "must be an http(s) URL"))?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+    let Some(host) = url.host_str() else {
         return Err(invalid(variable, "must be an http(s) URL"));
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(invalid(variable, "must be an http(s) URL"));
+    }
+    if url.scheme() == "http"
+        && !(host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback()))
+    {
+        return Err(invalid(variable, "must use https except loopback"));
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !matches!(url.path(), "" | "/")
+    {
+        return Err(invalid(variable, "must be a bare origin URL"));
     }
     Ok(raw.trim_end_matches('/').to_owned())
 }

@@ -15,6 +15,7 @@ use crate::storage::subscriptions::Subscription;
 use crate::storage::{now_epoch, Database, StorageError};
 
 const POSTS_LIMIT: u32 = 20;
+const MAX_POST_PAGES: u32 = 10;
 const MAX_DIGEST_POSTS: usize = 10;
 const REQUEST_SPACING: Duration = Duration::from_millis(250);
 const MAX_RATE_LIMIT_WAIT_SEC: i64 = 3600;
@@ -146,19 +147,32 @@ async fn poll_subscription(
 
     if events.replies && (info.last_post_id > subscription.cursor_post_id || info.last_post_id == 0)
     {
-        let posts = match ctx
-            .lolz
-            .get_posts(subscription.thread_id, POSTS_LIMIT)
-            .await
-        {
-            Ok(posts) => posts,
-            Err(error) => {
-                ctx.db
-                    .mark_subscription_polled(subscription.thread_id, now)
-                    .await?;
-                return Err(PollError::PostsFetch(error));
+        let mut posts = Vec::new();
+        for page in 1..=MAX_POST_PAGES {
+            let batch = match if page == 1 {
+                ctx.lolz
+                    .get_posts(subscription.thread_id, POSTS_LIMIT)
+                    .await
+            } else {
+                ctx.lolz
+                    .get_posts_page(subscription.thread_id, page, POSTS_LIMIT)
+                    .await
+            } {
+                Ok(posts) => posts,
+                Err(error) => {
+                    ctx.db
+                        .mark_subscription_polled(subscription.thread_id, now)
+                        .await?;
+                    return Err(PollError::PostsFetch(error));
+                }
+            };
+            let count = batch.len();
+            let oldest = batch.iter().map(|post| post.post_id).min().unwrap_or(0);
+            posts.extend(batch);
+            if count < POSTS_LIMIT as usize || oldest <= subscription.cursor_post_id {
+                break;
             }
-        };
+        }
         let mut fresh: Vec<ReplyPreview> = posts
             .iter()
             .filter(|post| post.post_id > subscription.cursor_post_id && !post.is_first_post)
@@ -171,27 +185,32 @@ async fn poll_subscription(
             })
             .collect();
         fresh.sort_by_key(|post| post.post_id);
+        fresh.dedup_by_key(|post| post.post_id);
         let max_fetched = fresh
             .iter()
             .map(|post| post.post_id)
             .chain(std::iter::once(info.last_post_id))
             .max()
             .unwrap_or(0);
-        if fresh.len() > MAX_DIGEST_POSTS {
-            fresh = fresh.split_off(fresh.len() - MAX_DIGEST_POSTS);
-        }
-        if !fresh.is_empty() {
+        for chunk in fresh.chunks(MAX_DIGEST_POSTS) {
             pending.push(EventPayload::NewReplies {
                 thread_id: info.thread_id,
                 title: info.title.clone(),
                 view_url: info.view_url.clone(),
-                posts: fresh,
+                posts: chunk.to_vec(),
             });
         }
         cursor_post_id = max_fetched;
     }
 
     let mut tx = ctx.db.begin_immediate().await?;
+    if Database::get_subscription_tx(&mut tx, subscription.thread_id)
+        .await?
+        .is_none()
+    {
+        tx.rollback().await.map_err(StorageError::from)?;
+        return Ok(());
+    }
     Database::upsert_thread_meta_tx(&mut tx, &info, now).await?;
     for payload in &pending {
         Database::enqueue_event_tx(&mut tx, payload, now).await?;

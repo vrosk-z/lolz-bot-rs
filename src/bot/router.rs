@@ -24,9 +24,9 @@ use crate::jobs::bumper::{manual_bump, ManualBumpOutcome};
 use crate::presentation::time::fmt_datetime;
 use crate::presentation::views::{
     render_bump_add_prompt, render_bump_confirm, render_bump_hub, render_bump_thread_detail,
-    render_bump_threads_list, render_forum_add_prompt, render_forum_detail, render_forum_list,
-    render_forums, render_help_view, render_menu, render_onboarding, render_positions,
-    render_recent_bumps, render_remove_bump_confirm, render_remove_forum_confirm,
+    render_bump_threads_list, render_event, render_forum_add_prompt, render_forum_detail,
+    render_forum_list, render_forums, render_help_view, render_menu, render_onboarding,
+    render_positions, render_recent_bumps, render_remove_bump_confirm, render_remove_forum_confirm,
     render_setting_prompt, render_settings, render_status, render_subscription_add_prompt,
     render_subscription_detail, render_subscription_list, render_subscriptions, render_thread_card,
     render_timezone_picker, render_token_help, render_token_memo, render_top,
@@ -971,7 +971,7 @@ async fn handle_thread_command(
         auto_bump,
         pos: cached.as_ref().and_then(|row| row.pos),
     };
-    reply_view(ctx, render_thread_card(&card, lang, offset_min)).await;
+    reply_view(ctx, render_thread_card(&card, lang, offset_min, now)).await;
     Ok(())
 }
 
@@ -1655,19 +1655,19 @@ async fn dispatch_callback(
                 .await?;
             show_view(ctx, target, render_subscription_add_prompt(lang)).await;
         }
-        Callback::ToggleSubscriptionReplies(thread_id) => {
+        Callback::SetSubscriptionReplies(thread_id, enabled) => {
             if let Some(subscription) = ctx.db.get_subscription(thread_id).await? {
                 let mut events = subscription.events();
-                events.replies = !events.replies;
+                events.replies = enabled;
                 ctx.db.set_subscription_events(thread_id, events).await?;
             }
             let view = subscription_screen(ctx, thread_id, offset_min, lang).await?;
             show_view(ctx, target, view).await;
         }
-        Callback::ToggleSubscriptionBumps(thread_id) => {
+        Callback::SetSubscriptionBumps(thread_id, enabled) => {
             if let Some(subscription) = ctx.db.get_subscription(thread_id).await? {
                 let mut events = subscription.events();
-                events.bumps = !events.bumps;
+                events.bumps = enabled;
                 ctx.db.set_subscription_events(thread_id, events).await?;
             }
             let view = subscription_screen(ctx, thread_id, offset_min, lang).await?;
@@ -1767,20 +1767,13 @@ async fn dispatch_callback(
                 .await?;
             show_view(ctx, target, render_forum_add_prompt(lang)).await;
         }
-        Callback::CycleForumAlert(forum_id) => {
-            if let Some(forum) = ctx.db.get_forum(forum_id).await? {
-                let next = forum.mode().map(AlertMode::next).unwrap_or(AlertMode::Off);
-                ctx.db.set_forum_alert_mode(forum_id, next).await?;
-            }
+        Callback::SetForumAlert(forum_id, mode) => {
+            ctx.db.set_forum_alert_mode(forum_id, mode).await?;
             let view = forum_screen(ctx, forum_id, lang).await?;
             show_view(ctx, target, view).await;
         }
-        Callback::ToggleForumNew(forum_id) => {
-            if let Some(forum) = ctx.db.get_forum(forum_id).await? {
-                ctx.db
-                    .set_forum_alert_new(forum_id, !forum.watches_new())
-                    .await?;
-            }
+        Callback::SetForumNew(forum_id, enabled) => {
+            ctx.db.set_forum_alert_new(forum_id, enabled).await?;
             let view = forum_screen(ctx, forum_id, lang).await?;
             show_view(ctx, target, view).await;
         }
@@ -1802,14 +1795,13 @@ async fn dispatch_callback(
             let settings = ctx.db.runtime_settings().await?;
             show_view(ctx, target, render_settings(&settings)).await;
         }
-        Callback::SettingsLang => {
-            ctx.db.set_lang(lang.toggle(), now).await?;
+        Callback::SetSettingsLang(selected) => {
+            ctx.db.set_lang(selected, now).await?;
             let settings = ctx.db.runtime_settings().await?;
             show_view(ctx, target, render_settings(&settings)).await;
         }
-        Callback::SettingsPause => {
-            let settings = ctx.db.runtime_settings().await?;
-            ctx.db.set_paused(!settings.paused, now).await?;
+        Callback::SetSettingsPaused(paused) => {
+            ctx.db.set_paused(paused, now).await?;
             let settings = ctx.db.runtime_settings().await?;
             show_view(ctx, target, render_settings(&settings)).await;
         }
@@ -1854,9 +1846,8 @@ async fn dispatch_callback(
             let data = load_status_data(ctx).await?;
             show_view(ctx, target, render_status(&data)).await;
         }
-        Callback::TogglePause => {
-            let settings = ctx.db.runtime_settings().await?;
-            ctx.db.set_paused(!settings.paused, now).await?;
+        Callback::SetPaused(paused) => {
+            ctx.db.set_paused(paused, now).await?;
             let data = load_menu_data(ctx).await?;
             show_view(ctx, target, render_menu(&data, now)).await;
         }
@@ -1888,10 +1879,8 @@ async fn dispatch_callback(
             let view = bump_screen(ctx, thread_id, now, lang, offset_min).await?;
             show_view(ctx, target, view).await;
         }
-        Callback::ToggleBumpEnabled(thread_id) => {
-            if let Some(row) = ctx.db.get_bump_thread(thread_id).await? {
-                ctx.db.set_bump_enabled(thread_id, row.enabled == 0).await?;
-            }
+        Callback::SetBumpEnabled(thread_id, enabled) => {
+            ctx.db.set_bump_enabled(thread_id, enabled).await?;
             let view = bump_screen(ctx, thread_id, now, lang, offset_min).await?;
             show_view(ctx, target, view).await;
         }
@@ -1958,17 +1947,9 @@ async fn dispatch_callback(
         },
         Callback::BumpNow(thread_id) => {
             let view = match manual_bump(ctx, thread_id).await {
-                Ok(ManualBumpOutcome::Bumped { .. }) => RenderedView::with_keyboard(
-                    format!(
-                        "<h3>{}</h3><p>{}</p>",
-                        lang.pick("Бамп выполнен", "Bump completed"),
-                        lang.pick(
-                            "Детали придут следующим уведомлением.",
-                            "Details will arrive in the next notification."
-                        )
-                    ),
-                    back_keyboard(lang),
-                ),
+                Ok(ManualBumpOutcome::Bumped { payload }) => {
+                    render_event(&payload, lang, offset_min)
+                }
                 Ok(ManualBumpOutcome::NotDue { info }) => render_not_due(&info, lang, offset_min),
                 Err(error) => RenderedView::with_keyboard(
                     format!(

@@ -54,6 +54,19 @@ impl Database {
         .await?)
     }
 
+    /// Fetch one tracked forum inside a transaction.
+    pub async fn get_forum_tx(
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        forum_id: i64,
+    ) -> StorageResult<Option<TrackedForum>> {
+        Ok(sqlx::query_as(
+            "SELECT forum_id, title, alert_mode, alert_new, added_at FROM tracked_forums WHERE forum_id = ?",
+        )
+        .bind(forum_id)
+        .fetch_optional(&mut **tx)
+        .await?)
+    }
+
     /// Add or refresh a tracked forum title. Returns whether the row was new.
     pub async fn add_forum(&self, forum_id: i64, title: &str, now: i64) -> StorageResult<bool> {
         let existed = self.get_forum(forum_id).await?.is_some();

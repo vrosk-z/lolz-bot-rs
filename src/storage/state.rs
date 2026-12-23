@@ -6,8 +6,6 @@ use super::{Database, StorageResult};
 pub const STATE_TG_OFFSET: &str = "tg_update_offset";
 /// Last successful tracker cycle timestamp.
 pub const STATE_LAST_TRACK_AT: &str = "last_track_at";
-/// Last tracked page depth used for baseline widening protection.
-pub const STATE_LAST_TRACK_PAGES: &str = "last_track_pages";
 /// Last stale-data pruning timestamp.
 pub const STATE_LAST_PRUNE_AT: &str = "last_prune_at";
 /// Last tracker cycle error.
@@ -20,6 +18,8 @@ pub const STATE_LAST_POLL_ERROR: &str = "last_poll_error";
 pub const STATE_LAST_BUMP_ERROR: &str = "last_bump_error";
 /// Pending interactive dialogue awaiting text input.
 pub const STATE_DIALOGUE: &str = "dialogue";
+/// Timestamp until which Telegram delivery is globally backed off.
+pub const STATE_NOTIFIER_BACKOFF_UNTIL: &str = "notifier_backoff_until";
 
 impl Database {
     /// Read a raw job state value.

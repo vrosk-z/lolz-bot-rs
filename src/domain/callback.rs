@@ -3,6 +3,7 @@
 use std::fmt;
 
 use super::i18n::Lang;
+use super::settings::AlertMode;
 
 /// Callback action carried in `callback_data`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,10 +24,10 @@ pub enum Callback {
     SubscriptionDetail(i64),
     /// Ask for a thread reference to watch.
     SubscriptionAddStart,
-    /// Toggle reply notifications for a subscription.
-    ToggleSubscriptionReplies(i64),
-    /// Toggle bump notifications for a subscription.
-    ToggleSubscriptionBumps(i64),
+    /// Explicitly set reply notifications for a subscription.
+    SetSubscriptionReplies(i64, bool),
+    /// Explicitly set bump notifications for a subscription.
+    SetSubscriptionBumps(i64, bool),
     /// Toggle a thread subscription.
     ToggleWatch(i64),
     /// Show tracked forums.
@@ -37,10 +38,10 @@ pub enum Callback {
     ForumDetail(i64),
     /// Ask for a forum ID to track.
     ForumAddStart,
-    /// Cycle a forum alert mode.
-    CycleForumAlert(i64),
-    /// Toggle new-thread alerts for a tracked forum.
-    ToggleForumNew(i64),
+    /// Explicitly set a forum alert mode.
+    SetForumAlert(i64, AlertMode),
+    /// Explicitly set new-thread alerts for a tracked forum.
+    SetForumNew(i64, bool),
     /// Remove a tracked forum.
     RemoveForum(i64),
     /// Show the commands reference.
@@ -55,14 +56,14 @@ pub enum Callback {
     Settings,
     /// Show service status.
     Status,
-    /// Pause or resume notifications.
-    TogglePause,
+    /// Explicitly set the notification pause flag from the main menu.
+    SetPaused(bool),
+    /// Explicitly set the notification pause flag from settings.
+    SetSettingsPaused(bool),
     /// Switch interface language between Russian and English.
     ToggleLang,
-    /// Switch interface language from settings without leaving the screen.
-    SettingsLang,
-    /// Pause or resume notifications from settings.
-    SettingsPause,
+    /// Explicitly set interface language from settings.
+    SetSettingsLang(Lang),
     /// Open the timezone selector.
     TimezonePicker,
     /// Set the display UTC offset in minutes.
@@ -89,8 +90,8 @@ pub enum Callback {
     BumpThreads,
     /// Open one auto-bump thread.
     BumpThread(i64),
-    /// Enable or disable one auto-bump thread.
-    ToggleBumpEnabled(i64),
+    /// Explicitly enable or disable one auto-bump thread.
+    SetBumpEnabled(i64, bool),
     /// Ask for a thread reference to add to auto-bump.
     BumpAddStart,
     /// Cancel the active interactive dialogue.
@@ -101,6 +102,35 @@ pub enum Callback {
     BumpNow(i64),
     /// Remove an auto-bump thread.
     RemoveBumpThread(i64),
+}
+
+fn bit(value: bool) -> &'static str {
+    if value {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+fn parse_bit(raw: &str) -> Result<bool, CallbackError> {
+    match raw {
+        "1" | "on" | "true" => Ok(true),
+        "0" | "off" | "false" => Ok(false),
+        _ => Err(CallbackError),
+    }
+}
+
+fn split_id_rest(value: Option<&str>) -> Result<(i64, &str), CallbackError> {
+    let (id_raw, rest) = value
+        .ok_or(CallbackError)?
+        .split_once(':')
+        .ok_or(CallbackError)?;
+    let id = id_raw.parse::<i64>().map_err(|_| CallbackError)?;
+    if id > 0 {
+        Ok((id, rest))
+    } else {
+        Err(CallbackError)
+    }
 }
 
 impl Callback {
@@ -116,15 +146,23 @@ impl Callback {
             Self::SubscriptionList => "slist".to_owned(),
             Self::SubscriptionDetail(thread_id) => format!("sub:{thread_id}"),
             Self::SubscriptionAddStart => "sadd".to_owned(),
-            Self::ToggleSubscriptionReplies(thread_id) => format!("srep:{thread_id}"),
-            Self::ToggleSubscriptionBumps(thread_id) => format!("sbump:{thread_id}"),
+            Self::SetSubscriptionReplies(thread_id, enabled) => {
+                format!("srep:{thread_id}:{}", bit(*enabled))
+            }
+            Self::SetSubscriptionBumps(thread_id, enabled) => {
+                format!("sbump:{thread_id}:{}", bit(*enabled))
+            }
             Self::ToggleWatch(thread_id) => format!("watch:{thread_id}"),
             Self::Forums => "forums".to_owned(),
             Self::ForumList => "flist".to_owned(),
             Self::ForumDetail(forum_id) => format!("forum:{forum_id}"),
             Self::ForumAddStart => "fadd".to_owned(),
-            Self::CycleForumAlert(forum_id) => format!("fal:{forum_id}"),
-            Self::ToggleForumNew(forum_id) => format!("fnew:{forum_id}"),
+            Self::SetForumAlert(forum_id, mode) => {
+                format!("fal:{forum_id}:{}", mode.as_str())
+            }
+            Self::SetForumNew(forum_id, enabled) => {
+                format!("fnew:{forum_id}:{}", bit(*enabled))
+            }
             Self::RemoveForum(forum_id) => format!("fdel:{forum_id}"),
             Self::ConfirmRemoveForum(forum_id) => format!("fdel_ok:{forum_id}"),
             Self::Help => "help".to_owned(),
@@ -132,10 +170,10 @@ impl Callback {
             Self::ConfirmRemoveSubscription(thread_id) => format!("unsub_ok:{thread_id}"),
             Self::Settings => "settings".to_owned(),
             Self::Status => "status".to_owned(),
-            Self::TogglePause => "pause".to_owned(),
-            Self::SettingsPause => "spause".to_owned(),
+            Self::SetPaused(paused) => format!("paused:{}", bit(*paused)),
+            Self::SetSettingsPaused(paused) => format!("spaused:{}", bit(*paused)),
             Self::ToggleLang => "lang".to_owned(),
-            Self::SettingsLang => "slang".to_owned(),
+            Self::SetSettingsLang(lang) => format!("slang:{}", lang.as_str()),
             Self::TimezonePicker => "tzlist".to_owned(),
             Self::SetTimezone(offset_min) => format!("tz:{offset_min}"),
             Self::EditQuietHours => "eqh".to_owned(),
@@ -149,7 +187,9 @@ impl Callback {
             Self::BumpList => "bumps_my".to_owned(),
             Self::BumpThreads => "bthreads".to_owned(),
             Self::BumpThread(thread_id) => format!("bthread:{thread_id}"),
-            Self::ToggleBumpEnabled(thread_id) => format!("benable:{thread_id}"),
+            Self::SetBumpEnabled(thread_id, enabled) => {
+                format!("benable:{thread_id}:{}", bit(*enabled))
+            }
             Self::BumpAddStart => "badd".to_owned(),
             Self::CancelDialogue => "dlgcancel".to_owned(),
             Self::BumpConfirm(thread_id) => format!("bnow:{thread_id}"),
@@ -182,26 +222,40 @@ impl Callback {
             "slist" if arg.is_none() => Self::SubscriptionList,
             "sub" => Self::SubscriptionDetail(parse_id(arg)?),
             "sadd" if arg.is_none() => Self::SubscriptionAddStart,
-            "srep" => Self::ToggleSubscriptionReplies(parse_id(arg)?),
-            "sbump" => Self::ToggleSubscriptionBumps(parse_id(arg)?),
+            "srep" => {
+                let (id, rest) = split_id_rest(arg)?;
+                Self::SetSubscriptionReplies(id, parse_bit(rest)?)
+            }
+            "sbump" => {
+                let (id, rest) = split_id_rest(arg)?;
+                Self::SetSubscriptionBumps(id, parse_bit(rest)?)
+            }
             "watch" => Self::ToggleWatch(parse_id(arg)?),
             "forums" if arg.is_none() => Self::Forums,
             "flist" if arg.is_none() => Self::ForumList,
             "forum" => Self::ForumDetail(parse_id(arg)?),
             "fadd" if arg.is_none() => Self::ForumAddStart,
             "help" if arg.is_none() => Self::Help,
-            "fal" => Self::CycleForumAlert(parse_id(arg)?),
-            "fnew" => Self::ToggleForumNew(parse_id(arg)?),
+            "fal" => {
+                let (id, rest) = split_id_rest(arg)?;
+                Self::SetForumAlert(id, AlertMode::parse(rest).map_err(|_| CallbackError)?)
+            }
+            "fnew" => {
+                let (id, rest) = split_id_rest(arg)?;
+                Self::SetForumNew(id, parse_bit(rest)?)
+            }
             "fdel" => Self::RemoveForum(parse_id(arg)?),
             "fdel_ok" => Self::ConfirmRemoveForum(parse_id(arg)?),
             "bdel_ok" => Self::ConfirmRemoveBumpThread(parse_id(arg)?),
             "unsub_ok" => Self::ConfirmRemoveSubscription(parse_id(arg)?),
             "settings" if arg.is_none() => Self::Settings,
             "status" if arg.is_none() => Self::Status,
-            "pause" if arg.is_none() => Self::TogglePause,
-            "spause" if arg.is_none() => Self::SettingsPause,
+            "paused" => Self::SetPaused(parse_bit(arg.ok_or(CallbackError)?)?),
+            "spaused" => Self::SetSettingsPaused(parse_bit(arg.ok_or(CallbackError)?)?),
             "lang" if arg.is_none() => Self::ToggleLang,
-            "slang" if arg.is_none() => Self::SettingsLang,
+            "slang" => Self::SetSettingsLang(
+                Lang::parse(arg.ok_or(CallbackError)?).map_err(|_| CallbackError)?,
+            ),
             "tzlist" if arg.is_none() => Self::TimezonePicker,
             "tz" => {
                 let offset = arg
@@ -226,7 +280,10 @@ impl Callback {
             "bumps_my" if arg.is_none() => Self::BumpList,
             "bthreads" if arg.is_none() => Self::BumpThreads,
             "bthread" => Self::BumpThread(parse_id(arg)?),
-            "benable" => Self::ToggleBumpEnabled(parse_id(arg)?),
+            "benable" => {
+                let (id, rest) = split_id_rest(arg)?;
+                Self::SetBumpEnabled(id, parse_bit(rest)?)
+            }
             "badd" if arg.is_none() => Self::BumpAddStart,
             "dlgcancel" if arg.is_none() => Self::CancelDialogue,
             "bnow" => Self::BumpConfirm(parse_id(arg)?),
