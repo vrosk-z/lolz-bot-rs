@@ -35,8 +35,9 @@ pub enum EventPayload {
         bump_ts: i64,
         /// Listing position after the bump, when known.
         pos: Option<i64>,
-        /// Live position after the bump, when known.
-        live_pos: Option<i64>,
+        /// Listing position before the bump, when known.
+        #[serde(default)]
+        pos_before: Option<i64>,
         /// Next bump availability timestamp, when known.
         next_available_at: Option<i64>,
     },
@@ -62,14 +63,8 @@ pub enum EventPayload {
         pos_before: Option<i64>,
         /// Position after the bump.
         pos_after: i64,
-        /// Live position after the bump.
-        live_pos_after: i64,
-        /// Whether the thread is pinned.
-        sticky: bool,
         /// Owner's best position in the forum, when known.
         my_pos: Option<i64>,
-        /// Owner's best live position in the forum, when known.
-        my_live_pos: Option<i64>,
         /// Whether the bumped thread belongs to the owner.
         own: bool,
     },

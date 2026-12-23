@@ -303,10 +303,7 @@ async fn ingest_forum(
                             interval_sec,
                             pos_before: input.pos_before,
                             pos_after: pos,
-                            live_pos_after: live_pos,
-                            sticky: info.sticky,
                             my_pos: my_position.map(|(my_pos, _)| my_pos),
-                            my_live_pos: my_position.map(|(_, my_live)| my_live),
                             own: true,
                         };
                         Database::enqueue_event_tx(&mut tx, &payload, now).await?;
@@ -341,10 +338,7 @@ async fn ingest_forum(
                             interval_sec,
                             pos_before: input.pos_before,
                             pos_after: pos,
-                            live_pos_after: live_pos,
-                            sticky: info.sticky,
                             my_pos: my_position.map(|(my_pos, _)| my_pos),
-                            my_live_pos: my_position.map(|(_, my_live)| my_live),
                             own: false,
                         };
                         Database::enqueue_event_tx(&mut tx, &payload, now).await?;

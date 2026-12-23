@@ -15,7 +15,67 @@ use crate::storage::state::STATE_LAST_BUMP_ERROR;
 use crate::storage::{now_epoch, Database, StorageError};
 
 const REQUEST_SPACING: Duration = Duration::from_millis(250);
+const PAGE_LIMIT: u32 = 20;
+const MAX_LISTING_PAGES: u32 = 5;
 const UNKNOWN_STATE_BACKOFF_SEC: i64 = 300;
+
+#[derive(Clone, Copy)]
+struct ListingPosition {
+    pos: i64,
+    live_pos: i64,
+}
+
+/// Locate a thread in its forum listing to learn its position after a bump.
+async fn listing_position(
+    ctx: &AppContext,
+    forum_id: i64,
+    thread_id: i64,
+) -> Option<ListingPosition> {
+    let mut offset: i64 = 0;
+    let mut live_counter: i64 = 0;
+    for page in 1..=MAX_LISTING_PAGES {
+        if page > 1 {
+            tokio::time::sleep(REQUEST_SPACING).await;
+        }
+        let threads = match ctx.lolz.list_threads(forum_id, page, PAGE_LIMIT).await {
+            Ok(threads) => threads,
+            Err(error) => {
+                tracing::warn!(
+                    thread_id,
+                    forum_id,
+                    page,
+                    %error,
+                    "post-bump listing fetch failed; position unknown"
+                );
+                return None;
+            }
+        };
+        if threads.is_empty() {
+            break;
+        }
+        for thread in &threads {
+            offset = offset.saturating_add(1);
+            let live_pos = if thread.sticky {
+                0
+            } else {
+                live_counter = live_counter.saturating_add(1);
+                live_counter
+            };
+            if thread.thread_id == thread_id {
+                return Some(ListingPosition {
+                    pos: offset,
+                    live_pos,
+                });
+            }
+        }
+    }
+    tracing::warn!(
+        thread_id,
+        forum_id,
+        "bumped thread not found in forum listing; position unknown"
+    );
+    None
+}
 
 enum BumpCheck {
     Continue,
@@ -223,21 +283,36 @@ async fn execute_bump_success(
         None => (now, None, previous),
     };
     let cached = ctx.db.get_thread(thread_id).await?;
-    let pos = cached.as_ref().and_then(|row| row.pos);
-    let live_pos = cached.as_ref().and_then(|row| row.live_pos);
+    let pos_before = cached.and_then(|row| row.pos);
+    let position = if info.forum_id > 0 {
+        listing_position(ctx, info.forum_id, thread_id).await
+    } else {
+        None
+    };
     let payload = EventPayload::OwnBump {
         thread_id,
-        title: info.title,
-        view_url: info.view_url,
+        title: info.title.clone(),
+        view_url: info.view_url.clone(),
         forum_id: info.forum_id,
         bump_ts,
-        pos,
-        live_pos,
+        pos: position.map(|found| found.pos),
+        pos_before,
         next_available_at,
     };
     let mut tx = ctx.db.begin_immediate().await?;
-    if let Some(fresh) = &fresh {
-        Database::upsert_thread_meta_tx(&mut tx, fresh, now).await?;
+    match (&fresh, position) {
+        (Some(fresh), Some(found)) => {
+            Database::upsert_thread_position_tx(&mut tx, fresh, found.pos, found.live_pos, now)
+                .await?;
+        }
+        (Some(fresh), None) => {
+            Database::upsert_thread_meta_tx(&mut tx, fresh, now).await?;
+        }
+        (None, Some(found)) => {
+            Database::upsert_thread_position_tx(&mut tx, &info, found.pos, found.live_pos, now)
+                .await?;
+        }
+        (None, None) => {}
     }
     Database::record_bump_success_tx(&mut tx, thread_id, bump_ts, next_available_at, now).await?;
     Database::enqueue_event_tx(&mut tx, &payload, now).await?;

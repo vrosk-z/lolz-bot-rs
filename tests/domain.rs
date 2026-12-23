@@ -247,7 +247,7 @@ fn event_dedup_keys_are_stable() {
         forum_id: 1,
         bump_ts: 500,
         pos: None,
-        live_pos: None,
+        pos_before: None,
         next_available_at: None,
     };
     let detected = EventPayload::DetectedBump {
@@ -261,10 +261,7 @@ fn event_dedup_keys_are_stable() {
         interval_sec: None,
         pos_before: None,
         pos_after: 3,
-        live_pos_after: 3,
-        sticky: false,
         my_pos: None,
-        my_live_pos: None,
         own: false,
     };
     let thread_bumped = EventPayload::ThreadBumped {
@@ -292,6 +289,22 @@ fn event_payloads_round_trip_json() {
     let json = serde_json::to_string(&payload).expect("serialize");
     let decoded: EventPayload = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(decoded, payload);
+
+    let legacy = r#"{"type":"own_bump","thread_id":10,"title":"t","view_url":"u","forum_id":1,"bump_ts":500,"pos":2,"live_pos":1,"next_available_at":null}"#;
+    let decoded: EventPayload = serde_json::from_str(legacy).expect("legacy payload");
+    assert_eq!(
+        decoded,
+        EventPayload::OwnBump {
+            thread_id: 10,
+            title: "t".to_owned(),
+            view_url: "u".to_owned(),
+            forum_id: 1,
+            bump_ts: 500,
+            pos: Some(2),
+            pos_before: None,
+            next_available_at: None,
+        }
+    );
 }
 
 #[test]

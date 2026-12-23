@@ -90,13 +90,14 @@ fn renders_own_bump_with_escaping_and_primary_button() {
         view_url: "https://lolz.team/threads/10/".to_owned(),
         forum_id: 1039,
         bump_ts: 1_700_000_000,
-        pos: Some(2),
-        live_pos: Some(1),
+        pos: Some(18),
+        pos_before: Some(78),
         next_available_at: Some(1_700_064_000),
     };
     let view = render_event(&payload, Lang::Ru);
     assert!(view.text.contains("A &lt;b&gt;title&lt;/b&gt;"));
-    assert!(view.text.contains("#2 (без закрепов: #1)"));
+    assert!(view.text.contains("#18 ← #78"));
+    assert!(!view.text.contains("без закрепов"));
     assert!(view.text.contains("<table>"));
     let keyboard = view.keyboard.expect("keyboard");
     let button = keyboard
@@ -110,7 +111,35 @@ fn renders_own_bump_with_escaping_and_primary_button() {
 
     let en = render_event(&payload, Lang::En);
     assert!(en.text.contains("Thread bumped"));
-    assert!(en.text.contains("#2 (non-sticky: #1)"));
+    assert!(en.text.contains("#18 ← #78"));
+    assert!(!en.text.contains("non-sticky"));
+
+    let unchanged = EventPayload::OwnBump {
+        thread_id: 10,
+        title: "T".to_owned(),
+        view_url: "https://lolz.team/threads/10/".to_owned(),
+        forum_id: 1039,
+        bump_ts: 1_700_000_000,
+        pos: Some(18),
+        pos_before: Some(18),
+        next_available_at: None,
+    };
+    assert!(render_event(&unchanged, Lang::Ru)
+        .text
+        .contains("<b>#18</b>"));
+    let unknown = EventPayload::OwnBump {
+        thread_id: 10,
+        title: "T".to_owned(),
+        view_url: "https://lolz.team/threads/10/".to_owned(),
+        forum_id: 1039,
+        bump_ts: 1_700_000_000,
+        pos: None,
+        pos_before: Some(78),
+        next_available_at: None,
+    };
+    assert!(render_event(&unknown, Lang::Ru)
+        .text
+        .contains("<b>не определена</b>"));
 }
 
 #[test]
@@ -126,16 +155,15 @@ fn renders_detected_bump_interval_and_position() {
         interval_sec: Some(18 * 3600),
         pos_before: Some(8),
         pos_after: 2,
-        live_pos_after: 2,
-        sticky: false,
         my_pos: Some(5),
-        my_live_pos: Some(4),
         own: false,
     };
     let view = render_event(&payload, Lang::Ru);
     assert!(view.text.contains("1039"));
     assert!(view.text.contains("18ч 00м"));
-    assert!(view.text.contains("← #8"));
+    assert!(view.text.contains("#2 ← #8"));
+    assert!(!view.text.contains("без закрепов"));
+    assert!(!view.text.contains("закреп"));
     assert!(view.text.contains("Моя тема"));
 }
 
@@ -228,7 +256,6 @@ fn sample_menu(lang: Lang, paused: bool) -> MenuData {
             view_url: "https://lolz.team/threads/10/".to_owned(),
             forum_id: 1039,
             pos: Some(3),
-            live_pos: Some(2),
             last_bump_at: Some(1_700_000_000),
             next_available_at: Some(1_700_064_000),
             last_error: None,
@@ -254,7 +281,8 @@ fn renders_menu_and_positions_in_both_languages() {
     assert_eq!(last_row[1].callback_data.as_deref(), Some("lang"));
 
     let positions = render_positions(&sample_menu(Lang::Ru, false), now);
-    assert!(positions.text.contains("#3 (без закрепов: #2)"));
+    assert!(positions.text.contains("<b>#3</b>"));
+    assert!(!positions.text.contains("без закрепов"));
 }
 
 #[test]
@@ -423,7 +451,6 @@ fn renders_thread_card_and_bump_confirm_styles() {
         forum_tracked: true,
         auto_bump: true,
         pos: Some(2),
-        live_pos: Some(2),
     };
     let view = render_thread_card(&card, Lang::Ru);
     let kb = view.keyboard.expect("keyboard");

@@ -566,7 +566,6 @@ async fn handle_thread_command(
         forum_tracked,
         auto_bump,
         pos: cached.as_ref().and_then(|row| row.pos),
-        live_pos: cached.as_ref().and_then(|row| row.live_pos),
     };
     reply_view(ctx, render_thread_card(&card, lang)).await;
     Ok(())

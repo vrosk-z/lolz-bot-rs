@@ -227,7 +227,7 @@ async fn outbox_deduplicates_and_schedules_retries() {
         forum_id: 1,
         bump_ts: 1,
         pos: None,
-        live_pos: None,
+        pos_before: None,
         next_available_at: None,
     };
     db.enqueue_event(&payload2, now).await.expect("enqueue 2");

@@ -251,6 +251,17 @@ async fn bumper_respects_cooldown_and_bumps_when_due() {
     assert_eq!(db.pending_outbox_count().await.expect("outbox"), 0);
 
     db.add_bump_thread(301, now).await.expect("add 301");
+    let old_thread = lolz_bot::domain::thread::ThreadInfo::from(
+        &serde_json::from_str::<lolz_bot::lolz::models::ThreadDto>(&thread_json(
+            301, 1000, true, None,
+        ))
+        .expect("thread dto"),
+    );
+    let mut tx = db.begin_immediate().await.expect("tx");
+    lolz_bot::storage::Database::upsert_thread_position_tx(&mut tx, &old_thread, 78, 60, now)
+        .await
+        .expect("seed position");
+    tx.commit().await.expect("commit");
     let mut due = Server::new_async().await;
     let due_get = due
         .mock("GET", "/threads/301")
@@ -269,11 +280,45 @@ async fn bumper_respects_cooldown_and_bumps_when_due() {
         .expect(1)
         .create_async()
         .await;
+    let due_listing = due
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("forum_id".into(), "1039".into()),
+            mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            mockito::Matcher::UrlEncoded("limit".into(), "20".into()),
+        ]))
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{},{}]}}"#,
+            thread_json(999, 1500, false, None),
+            thread_json(301, 2000, false, None)
+        ))
+        .expect(1)
+        .create_async()
+        .await;
     let ctx = context(&db, &due.url(), "http://127.0.0.1:9");
     bump_once(&ctx).await;
     due_get.assert_async().await;
     due_post.assert_async().await;
+    due_listing.assert_async().await;
     assert_eq!(db.pending_outbox_count().await.expect("outbox"), 1);
+    let events = db.due_outbox(now + 1, 10).await.expect("due outbox");
+    let payload: EventPayload = serde_json::from_str(&events[0].payload).expect("payload");
+    match payload {
+        EventPayload::OwnBump {
+            pos, pos_before, ..
+        } => {
+            assert_eq!(pos, Some(2));
+            assert_eq!(pos_before, Some(78));
+        }
+        other => panic!("unexpected payload: {other:?}"),
+    }
+    let cached = db
+        .get_thread(301)
+        .await
+        .expect("cached thread")
+        .expect("row");
+    assert_eq!(cached.pos, Some(2));
     let row = db.get_bump_thread(301).await.expect("get").expect("row");
     assert!(row.last_bump_at.is_some());
 }
@@ -297,11 +342,35 @@ async fn manual_bump_reports_outcome_without_outbox_duplicate() {
         .with_body(r#"{"status":"ok","message":"bumped"}"#)
         .create_async()
         .await;
+    let _listing = server
+        .mock("GET", "/threads")
+        .match_query(mockito::Matcher::AllOf(vec![
+            mockito::Matcher::UrlEncoded("forum_id".into(), "1039".into()),
+            mockito::Matcher::UrlEncoded("page".into(), "1".into()),
+            mockito::Matcher::UrlEncoded("limit".into(), "20".into()),
+        ]))
+        .with_status(200)
+        .with_body(format!(
+            r#"{{"threads":[{}]}}"#,
+            thread_json(302, 2000, false, None)
+        ))
+        .expect(1)
+        .create_async()
+        .await;
     let ctx = context(&db, &server.url(), "http://127.0.0.1:9");
     let outcome = manual_bump(&ctx, 302).await.expect("manual bump");
     match outcome {
         ManualBumpOutcome::Bumped { payload } => {
             assert_eq!(payload.kind(), "own_bump");
+            match payload {
+                EventPayload::OwnBump {
+                    pos, pos_before, ..
+                } => {
+                    assert_eq!(pos, Some(1));
+                    assert_eq!(pos_before, None);
+                }
+                other => panic!("unexpected payload: {other:?}"),
+            }
         }
         other => panic!("unexpected outcome: {other:?}"),
     }

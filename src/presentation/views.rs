@@ -73,8 +73,6 @@ pub struct BumpThreadView {
     pub forum_id: i64,
     /// Listing position.
     pub pos: Option<i64>,
-    /// Live listing position.
-    pub live_pos: Option<i64>,
     /// Last bump timestamp.
     pub last_bump_at: Option<i64>,
     /// Next bump availability timestamp.
@@ -95,7 +93,6 @@ impl BumpThreadView {
                 .unwrap_or_default(),
             forum_id: record.map(|value| value.forum_id).unwrap_or(0),
             pos: record.and_then(|value| value.pos),
-            live_pos: record.and_then(|value| value.live_pos),
             last_bump_at: row.last_bump_at,
             next_available_at: row.next_available_at,
             last_error: row.last_error.clone(),
@@ -179,8 +176,6 @@ pub struct ThreadCard {
     pub auto_bump: bool,
     /// Cached listing position.
     pub pos: Option<i64>,
-    /// Cached live position.
-    pub live_pos: Option<i64>,
 }
 
 fn utf16_len(text: &str) -> usize {
@@ -233,16 +228,17 @@ fn format_cooldown(view: &BumpThreadView, now: i64, lang: Lang) -> String {
     }
 }
 
-fn format_position(pos: Option<i64>, live_pos: Option<i64>, lang: Lang) -> String {
-    match (pos, live_pos) {
-        (Some(pos), Some(live)) if live > 0 && live != pos => {
-            format!(
-                "#{pos} ({}: #{live})",
-                lang.pick("без закрепов", "non-sticky")
-            )
-        }
-        (Some(pos), _) => format!("#{pos}"),
-        _ => lang.pick("не определена", "unknown").to_owned(),
+fn format_position(pos: Option<i64>, lang: Lang) -> String {
+    match pos {
+        Some(pos) => format!("#{pos}"),
+        None => lang.pick("не определена", "unknown").to_owned(),
+    }
+}
+
+fn format_position_move(pos: Option<i64>, pos_before: Option<i64>, lang: Lang) -> String {
+    match (pos, pos_before) {
+        (Some(pos), Some(before)) if before != pos => format!("#{pos} ← #{before}"),
+        _ => format_position(pos, lang),
     }
 }
 
@@ -275,14 +271,14 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             view_url,
             bump_ts,
             pos,
-            live_pos,
+            pos_before,
             next_available_at,
             ..
         } => {
             let mut rows = vec![
                 (
                     lang.pick("Позиция", "Position"),
-                    format!("<b>{}</b>", format_position(*pos, *live_pos, lang)),
+                    format!("<b>{}</b>", format_position_move(*pos, *pos_before, lang)),
                 ),
                 (
                     lang.pick("Время", "Time"),
@@ -317,10 +313,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
             interval_sec,
             pos_before,
             pos_after,
-            live_pos_after,
-            sticky,
             my_pos,
-            my_live_pos,
             own,
             ..
         } => {
@@ -332,21 +325,7 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                     lang.pick("Бамп в разделе", "Bump in forum")
                 )
             };
-            let mut pos_text = if *sticky {
-                format!("#{pos_after} ({})", lang.pick("закреп", "pinned"))
-            } else if *live_pos_after > 0 && *live_pos_after != *pos_after {
-                format!(
-                    "#{pos_after} ({}: #{live_pos_after})",
-                    lang.pick("без закрепов", "non-sticky")
-                )
-            } else {
-                format!("#{pos_after}")
-            };
-            if let Some(before) = pos_before {
-                if before != pos_after {
-                    pos_text.push_str(&format!(" ← #{before}"));
-                }
-            }
+            let pos_text = format_position_move(Some(*pos_after), *pos_before, lang);
             let mut rows = vec![
                 (
                     lang.pick("Автор", "Author"),
@@ -372,10 +351,10 @@ pub fn render_event(payload: &EventPayload, lang: Lang) -> RenderedView {
                 ));
             }
             if !*own {
-                if let (Some(pos), Some(live)) = (my_pos, my_live_pos) {
+                if let Some(pos) = my_pos {
                     rows.push((
                         lang.pick("Моя тема", "My thread"),
-                        format!("<b>{}</b>", format_position(Some(*pos), Some(*live), lang)),
+                        format!("<b>{}</b>", format_position(Some(*pos), lang)),
                     ));
                 }
             }
@@ -557,7 +536,7 @@ pub fn render_menu(data: &MenuData, now: i64) -> RenderedView {
                 };
                 format!(
                     "<tr><td>{heading}</td><td>{}</td><td>{}</td></tr>",
-                    format_position(view.pos, view.live_pos, lang),
+                    format_position(view.pos, lang),
                     format_cooldown(view, now, lang)
                 )
             })
@@ -675,7 +654,7 @@ pub fn render_positions(data: &MenuData, now: i64) -> RenderedView {
                 };
                 format!(
                     "<tr><td>{heading}</td><td><b>{}</b></td><td><code>{}</code></td><td>{}</td></tr>",
-                    format_position(view.pos, view.live_pos, lang),
+                    format_position(view.pos, lang),
                     fmt_short_msk(view.last_bump_at),
                     format_cooldown(view, now, lang)
                 )
@@ -819,12 +798,7 @@ pub fn render_recent_bumps(
         let body = rows
             .iter()
             .map(|row| {
-                let mut pos = format!("#{}", row.pos_after);
-                if let Some(before) = row.pos_before {
-                    if before != row.pos_after {
-                        pos.push_str(&format!(" ← #{before}"));
-                    }
-                }
+                let pos = format_position_move(Some(row.pos_after), row.pos_before, lang);
                 let interval = row
                     .interval_sec
                     .filter(|value| *value > 60)
@@ -1270,7 +1244,7 @@ pub fn render_thread_card(card: &ThreadCard, lang: Lang) -> RenderedView {
     if card.forum_tracked {
         rows.push((
             lang.pick("Позиция", "Position"),
-            format!("<b>{}</b>", format_position(card.pos, card.live_pos, lang)),
+            format!("<b>{}</b>", format_position(card.pos, lang)),
         ));
     }
     rows.push((

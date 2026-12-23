@@ -28,6 +28,10 @@ The bot needs `read` for GET endpoints and `post` for `POST /threads/{id}/bump`.
   `next_available_time` as a normal cooldown, not an error.
 - `last_bump_date` in listings changes when a thread is bumped; listings with
   `last_bump_date == 0` are compared by position instead.
+- The bump response has no position field. After a successful bump the bumper
+  reloads the forum listing (up to the first five pages) to resolve the thread's
+  new position and cache it; if the lookup fails or the thread is absent, the
+  notification reports the position as unknown instead of reusing the stale cache.
 - `message_plain_text` may contain literal `[IMG]` placeholders; snippets drop them.
 - Jobs space their own requests (250 ms between paginated or per-thread calls).
   On HTTP 429 the bumper stores `Retry-After` as its next check or retry delay, the
