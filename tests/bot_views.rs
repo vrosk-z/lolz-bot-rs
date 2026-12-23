@@ -7,8 +7,8 @@ use lolz_bot::domain::thread::ThreadInfo;
 use lolz_bot::presentation::views::{
     render_bump_confirm, render_bump_list, render_event, render_forums, render_help, render_menu,
     render_onboarding, render_positions, render_recent_bumps, render_settings, render_status,
-    render_subscriptions, render_thread_card, render_token_help, render_top, BumpThreadView,
-    MenuData, StatusData, SubscriptionView, ThreadCard,
+    render_subscriptions, render_thread_card, render_token_help, render_token_memo, render_top,
+    BumpThreadView, MenuData, StatusData, SubscriptionView, ThreadCard,
 };
 use lolz_bot::storage::analytics::{RecentBump, TopBumper};
 use lolz_bot::storage::bump_threads::BumpThread;
@@ -486,11 +486,31 @@ fn escaped_html_heavy_events_stay_within_rich_message_limit() {
 #[test]
 fn onboarding_and_token_help_views_render_expected_controls() {
     let onboarding = render_onboarding();
-    assert!(onboarding.text.contains("LOLZ_API_TOKEN"));
-    assert!(onboarding.text.contains("lolz.live/account/api"));
+    assert!(onboarding.text.contains("Выберите язык интерфейса"));
+    assert!(!onboarding.text.contains("LOLZ_API_TOKEN"));
     let kb = onboarding.keyboard.expect("onboarding keyboard");
     assert_eq!(kb.inline_keyboard[0][0].text, "Русский");
     assert_eq!(kb.inline_keyboard[0][1].text, "English");
+    assert_eq!(
+        kb.inline_keyboard[0][0].callback_data.as_deref(),
+        Some("lang:ru")
+    );
+
+    let memo_ru = render_token_memo(Lang::Ru);
+    assert!(memo_ru.text.contains("LOLZ_API_TOKEN"));
+    assert!(memo_ru.text.contains("lolz.live/account/api"));
+    let memo_kb = memo_ru.keyboard.expect("memo keyboard");
+    assert_eq!(memo_kb.inline_keyboard[0][0].text, "Я понял");
+    assert_eq!(
+        memo_kb.inline_keyboard[0][0].callback_data.as_deref(),
+        Some("onboard:ok")
+    );
+    let memo_en = render_token_memo(Lang::En);
+    assert!(memo_en.text.contains("lives only in"));
+    assert_eq!(
+        memo_en.keyboard.expect("memo keyboard").inline_keyboard[0][0].text,
+        "Got it"
+    );
 
     let ru = render_token_help(Lang::Ru);
     assert!(ru.text.contains("lolz-bot check"));

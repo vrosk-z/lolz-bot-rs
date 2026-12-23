@@ -37,6 +37,8 @@ pub enum Callback {
     ToggleLang,
     /// Explicitly select interface language during onboarding.
     SetLang(Lang),
+    /// Dismiss the token memo and open the main menu.
+    OnboardingDone,
     /// Show instructions for updating the Lolzteam API token in `.env`.
     TokenHelp,
     /// Show bump threads.
@@ -69,6 +71,7 @@ impl Callback {
             Self::TogglePause => "pause".to_owned(),
             Self::ToggleLang => "lang".to_owned(),
             Self::SetLang(lang) => format!("lang:{}", lang.as_str()),
+            Self::OnboardingDone => "onboard:ok".to_owned(),
             Self::TokenHelp => "tokhelp".to_owned(),
             Self::BumpList => "bumps_my".to_owned(),
             Self::BumpConfirm(thread_id) => format!("bnow:{thread_id}"),
@@ -110,6 +113,7 @@ impl Callback {
             "lang" => {
                 Self::SetLang(Lang::parse(arg.unwrap_or_default()).map_err(|_| CallbackError)?)
             }
+            "onboard" if arg == Some("ok") => Self::OnboardingDone,
             "tokhelp" if arg.is_none() => Self::TokenHelp,
             "bumps_my" if arg.is_none() => Self::BumpList,
             "bnow" => Self::BumpConfirm(parse_id(arg)?),

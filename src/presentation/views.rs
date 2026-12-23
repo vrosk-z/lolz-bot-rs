@@ -1329,21 +1329,40 @@ pub fn render_bump_confirm(info: &ThreadInfo, lang: Lang) -> RenderedView {
     RenderedView::with_keyboard(html, keyboard(rows))
 }
 
-/// First-run language picker with short token setup note.
+/// First-run language picker.
 #[must_use]
 pub fn render_onboarding() -> RenderedView {
     let html = [
         "<h3>lolz-bot</h3>",
         "<p>Выберите язык интерфейса · Choose interface language</p>",
-        "<p>Токен <code>LOLZ_API_TOKEN</code> хранится только в <code>.env</code> (scopes: <code>read</code>, <code>post</code>, ",
-        "<a href=\"https://lolz.live/account/api\">lolz.live/account/api</a>).</p>",
-        "<p><code>LOLZ_API_TOKEN</code> stays in <code>.env</code> only and can be rotated manually anytime from Settings.</p>",
     ]
     .join("");
     let rows = vec![vec![
         primary_callback_button("Русский", Callback::SetLang(Lang::Ru).encode()),
         primary_callback_button("English", Callback::SetLang(Lang::En).encode()),
     ]];
+    RenderedView::with_keyboard(html, keyboard(rows))
+}
+
+/// Short first-run token memo shown after language selection.
+#[must_use]
+pub fn render_token_memo(lang: Lang) -> RenderedView {
+    let body = match lang {
+        Lang::Ru => [
+            "<p>Токен <code>LOLZ_API_TOKEN</code> хранится только в <code>.env</code>, не в базе данных. Права: <code>read</code>, <code>post</code>.</p>",
+            "<p>Выпустить или сменить токен: <a href=\"https://lolz.live/account/api\">lolz.live/account/api</a>. Инструкция также в разделе «Настройки» (<code>/settings</code>).</p>",
+        ],
+        Lang::En => [
+            "<p><code>LOLZ_API_TOKEN</code> lives only in <code>.env</code>, never in the database. Required scopes: <code>read</code>, <code>post</code>.</p>",
+            "<p>Create or rotate it at <a href=\"https://lolz.live/account/api\">lolz.live/account/api</a>. Rotation steps are also in Settings (<code>/settings</code>).</p>",
+        ],
+    }
+    .join("");
+    let html = format!("<h3>lolz-bot</h3>{body}");
+    let rows = vec![vec![primary_callback_button(
+        lang.pick("Я понял", "Got it"),
+        Callback::OnboardingDone.encode(),
+    )]];
     RenderedView::with_keyboard(html, keyboard(rows))
 }
 

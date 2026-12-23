@@ -22,8 +22,8 @@ use crate::presentation::time::fmt_datetime_msk;
 use crate::presentation::views::{
     render_bump_confirm, render_bump_list, render_forums, render_help, render_menu,
     render_onboarding, render_positions, render_recent_bumps, render_settings, render_status,
-    render_subscriptions, render_thread_card, render_token_help, render_top, BumpThreadView,
-    MenuData, RenderedView, StatusData, SubscriptionView, ThreadCard,
+    render_subscriptions, render_thread_card, render_token_help, render_token_memo, render_top,
+    BumpThreadView, MenuData, RenderedView, StatusData, SubscriptionView, ThreadCard,
 };
 use crate::storage::state::{
     STATE_LAST_BUMP_ERROR, STATE_LAST_POLL_AT, STATE_LAST_POLL_ERROR, STATE_LAST_TRACK_AT,
@@ -1332,6 +1332,9 @@ async fn dispatch_callback(
         }
         Callback::SetLang(selected) => {
             ctx.db.set_lang(selected, now).await?;
+            show_view(ctx, target, render_token_memo(selected)).await;
+        }
+        Callback::OnboardingDone => {
             let data = load_menu_data(ctx).await?;
             show_view(ctx, target, render_menu(&data, now)).await;
         }

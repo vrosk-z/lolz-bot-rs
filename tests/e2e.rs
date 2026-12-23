@@ -7,6 +7,7 @@ use common::{
     callback_update, message_update, read_log, spawn_bot, stop_bot, wait_exit, wait_until,
     write_env_file, FakeTelegram, HttpResponse, TestServer, ADMIN_ID,
 };
+use lolz_bot::domain::i18n::Lang;
 use lolz_bot::domain::settings::KEY_TRACK_PAGES;
 use lolz_bot::domain::subscription::WatchEvents;
 use lolz_bot::storage::state::STATE_TG_OFFSET;
@@ -315,4 +316,75 @@ async fn e2e_check_command_validates_and_fails_loudly() {
         "unexpected log:\n{}",
         read_log(&bad_log)
     );
+}
+
+#[tokio::test]
+async fn e2e_onboarding_selects_language_then_memo_then_menu() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db_path = dir.path().join("onboarding.db");
+    let telegram = FakeTelegram::start();
+    telegram.push_update(message_update(1, ADMIN_ID, ADMIN_ID, "/start"));
+    telegram.push_update(callback_update(2, ADMIN_ID, ADMIN_ID, "lang:en"));
+    telegram.push_update(callback_update(3, ADMIN_ID, ADMIN_ID, "onboard:ok"));
+    let lolz = TestServer::start(Arc::new(|_| {
+        HttpResponse::json(404, r#"{"errors":["not found"]}"#)
+    }));
+    let env_path = write_env_file(dir.path(), &telegram.base_url(), &lolz.base_url(), &db_path);
+    let (child, log_path) = spawn_bot(dir.path(), &env_path, "serve");
+    let ready = wait_until(Duration::from_secs(10), || {
+        let edits = telegram
+            .requests()
+            .iter()
+            .filter(|request| request.path.ends_with("/editMessageText"))
+            .count();
+        !telegram.sends().is_empty() && edits >= 2
+    });
+    let status = stop_bot(child, &log_path);
+    assert!(
+        ready,
+        "onboarding flow did not finish; sends={:?}, log:\n{}",
+        telegram.sent_texts(),
+        read_log(&log_path)
+    );
+    assert!(
+        status.success(),
+        "bot exited with {status}; log:\n{}",
+        read_log(&log_path)
+    );
+
+    let sends = telegram.sent_texts();
+    assert_eq!(sends.len(), 1, "unexpected sends: {sends:?}");
+    assert!(sends[0].contains("Выберите язык интерфейса"));
+    assert!(!sends[0].contains("LOLZ_API_TOKEN"));
+
+    let edits: Vec<Value> = telegram
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/editMessageText"))
+        .map(|request| request.json())
+        .collect();
+    assert_eq!(edits.len(), 2, "unexpected edits: {edits:?}");
+    let memo = edits[0]
+        .get("rich_message")
+        .and_then(|rich| rich.get("html"))
+        .and_then(Value::as_str)
+        .expect("memo html");
+    assert!(memo.contains("LOLZ_API_TOKEN"));
+    assert!(memo.contains("lolz.live/account/api"));
+    let menu = edits[1]
+        .get("rich_message")
+        .and_then(|rich| rich.get("html"))
+        .and_then(Value::as_str)
+        .expect("menu html");
+    assert!(
+        menu.contains("Auto-bump not configured"),
+        "menu html: {menu}"
+    );
+
+    let db = Database::connect(&db_path).await.expect("reopen db");
+    assert_eq!(
+        db.runtime_settings().await.expect("settings").lang,
+        Lang::En
+    );
+    db.close().await;
 }
